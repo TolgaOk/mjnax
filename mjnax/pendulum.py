@@ -103,8 +103,8 @@ class DiscretizedPendulum(Pendulum):
 
     def step_mjx(self,
                  key: chex.PRNGKey,
-                 action: chex.Array,
                  state: MjxStateType,
+                 action: chex.Array,
                  params: MjxModelType
                  ) -> Union[int, float, chex.Array]:
         """ Step Pendulum by converting the discrete actions to continuous ones. """
