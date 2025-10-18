@@ -1,8 +1,6 @@
 # MuJoCo Gymnax
 
-MuJoCo-based control environments compatible with gymnax.
-
-(https://github.com/RobertTLange/gymnax).
+MuJoCo-based control environments compatible with [gymnax](https://github.com/RobertTLange/gymnax).
 
 ## How to use
 
