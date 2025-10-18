@@ -74,9 +74,15 @@ Currently supported environments.
 
 Recommended: Python 3.11+
 
-Clone the repository and install the package in development mode via:
+Clone the repository and install dependencies via:
 
 ```bash
-pip install -r requirements.txt
-pip install -e .
+# Using uv (recommended)
+uv sync
+
+# Add new dependencies
+uv add <package-name>
+
+# Add dev dependencies
+uv add --dev <package-name>
 ```
