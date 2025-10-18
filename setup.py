@@ -1,4 +1,5 @@
 import os
+
 from setuptools import setup
 
 dir_path = os.path.abspath(os.path.dirname(__file__))
@@ -7,7 +8,7 @@ dir_path = os.path.abspath(os.path.dirname(__file__))
 def get_version():
     """Gets the gymnasium version."""
     path = os.path.join(dir_path, "mjnax", "__init__.py")
-    lines = open(path, "r").readlines()
+    lines = open(path).readlines()
 
     for line in lines:
         if line.startswith("__version__"):
@@ -25,12 +26,11 @@ setup(
     description="MuJoCo environments implemented in gymnax",
     long_description=(""),
     license="MIT",
-
     # Package info
     packages=["mjnax", "mjnax.assets"],
     package_data={
         "mjnax": ["assets/*"],
     },
     install_requires=[],
-    zip_safe=False
+    zip_safe=False,
 )

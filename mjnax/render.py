@@ -1,18 +1,19 @@
-from typing import List
-import numpy as np
 import jax
 import mujoco
+import numpy as np
+
 from mjnax.mjxenv import MjxEnvironment, MjxStateType
 
 
-def render_images(env: MjxEnvironment,
-                  state_seq: MjxStateType,
-                  height: int = 1000,
-                  width: int = 1500,
-                  camera: int = -1,
-                  check_mismatch: bool = False
-                  ) -> List[np.array]:
-    """ Render mjx environment in MuJoCo renderer.
+def render_images(
+    env: MjxEnvironment,
+    state_seq: MjxStateType,
+    height: int = 1000,
+    width: int = 1500,
+    camera: int = -1,
+    check_mismatch: bool = False,
+) -> list[np.array]:
+    """Render mjx environment in MuJoCo renderer.
 
     Args:
         env (MjxEnvironment): mjx environment
@@ -32,7 +33,7 @@ def render_images(env: MjxEnvironment,
     mj_data = mujoco.MjData(mj_model)
     renderer = mujoco.Renderer(mj_model, height=height, width=width)
 
-    state_seq = jax.tree.map(lambda x: x[env.n_repeat_act - 1:], state_seq)
+    state_seq = jax.tree.map(lambda x: x[env.n_repeat_act - 1 :], state_seq)
     n_steps = len(state_seq.ctrl)
 
     renderer.update_scene(mj_data)
