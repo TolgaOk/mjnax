@@ -26,6 +26,12 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-root = ""
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ty.src]
+exclude = ["dev", "scripts"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py313"
@@ -52,5 +58,7 @@ line-ending = "auto"
 
 [dependency-groups]
 dev = [
-    "ruff>=0.14.1",
+    "pytest==9.0.1",
+    "ruff==0.17.6",
+    "ty==0.0.58",
 ]
