@@ -17,7 +17,7 @@ mjnax provides MuJoCo environments and offline datasets as JAX components. Every
 
 | Component | Role |
 | --- | --- |
-| Physics backend | `init(qpos, qvel)` and `step(data, ctrl, nstep)` on a host `MjModel`. `Mjx` runs MJX's JAX implementation; `Mujoco` runs C MuJoCo through `jax.pure_callback` as the reference. |
+| Physics backend | `init(qpos, qvel)` and `step(data, ctrl, nstep)` on a host `MjModel`. `Mjx` runs MJX's JAX implementation, `MjxWarp` its Warp implementation in float32, and `Mujoco` runs C MuJoCo through `jax.pure_callback` as the reference. Engine options, such as computing `cfrc_ext` after each step and buffer capacities, belong to the backend. |
 | `physics.Data` | Backend-independent view of positions, velocities, frames, inertias, forces, and sensors, with a backend payload. |
 | Task | Declares `frame_skip` and implements `reset`, `ctrl`, `obs`, `reward`, and `term` for one family of MDPs. |
 | `Env` | Composes a backend and a task. Its `State` holds the physics data; its `Step` holds `nobs`, `rew`, `term`, and `trun`. |
@@ -64,7 +64,7 @@ MuJoCo is pinned to 3.15.0, the latest release in which MJX and C MuJoCo contact
 Separating backends from tasks splits parity into two independent checks.
 
 - **Task parity:** a task on the `Mujoco` backend reproduces the reference implementation, which runs on the same engine, to floating-point rounding. Any larger difference is an error in the task.
-- **Backend fidelity:** the same task on an MJX backend and on the `Mujoco` backend differ only by the physics implementation. This difference is measured once per backend and model.
+- **Backend fidelity:** the same task on an MJX backend and on the `Mujoco` backend differ only by the physics implementation. This difference is measured once per backend and model. On a box and a sphere dropped onto a plane for 40 steps, `Mjx` matches `Mujoco` to 5e-10 in float64 in positions and contact forces; `MjxWarp`, which is float32 only, matches to 1e-3, the same order as `Mjx` in float32.
 - Reset noise matches the reference distribution.
 - **Replay consistency:** replaying a dataset's actions from its recorded state reproduces its observations and rewards.
 - **Throughput:** steps per second per environment on CPU and GPU for each MJX backend.
