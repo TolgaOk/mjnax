@@ -170,6 +170,43 @@ def test_backend_builds_inside_jit(backend):
     assert np.isfinite(np.asarray(data.qpos)).all()
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_where_resets_some_worlds_of_a_batch(backend):
+    mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+    phys = backend(mj_model, contact_forces=True)
+    qpos = jnp.tile(jnp.asarray(mj_model.qpos0), (4, 1)).at[:, 2].add(-jnp.linspace(0, 0.2, 4))
+    init = jax.jit(jax.vmap(phys.init))
+    step = jax.jit(jax.vmap(lambda d: phys.step(d, jnp.zeros(0), 20)))
+    done = jnp.array([True, False, True, False])
+    fresh = init(qpos, jnp.zeros((4, mj_model.nv)))
+    running = step(fresh)
+    merged = step(jax.jit(jax.vmap(phys.where))(done, fresh, running))
+    expected = jax.tree.map(
+        lambda a, b: jnp.where(done.reshape((-1,) + (1,) * (a.ndim - 1)), a, b),
+        (running.qpos, running.cfrc_ext),
+        (step(running).qpos, step(running).cfrc_ext),
+    )
+    np.testing.assert_allclose(merged.qpos, expected[0], atol=1e-5)
+    np.testing.assert_allclose(merged.cfrc_ext, expected[1], atol=1e-3)
+
+
+def test_env_where_selects_reset_state():
+    env = make_env()
+    keys = jax.random.split(jax.random.key(0), 2)
+    reset_state = jax.vmap(env.init)(keys)
+    _, state = jax.vmap(env.step)(keys, jnp.ones((2, 1)), reset_state)
+    merged = jax.vmap(env.where)(jnp.array([True, False]), reset_state, state)
+    np.testing.assert_allclose(
+        env.obs(jax.tree.map(lambda x: x[0], merged)),
+        env.obs(jax.tree.map(lambda x: x[0], reset_state)),
+    )
+    np.testing.assert_allclose(
+        env.obs(jax.tree.map(lambda x: x[1], merged)), env.obs(jax.tree.map(lambda x: x[1], state))
+    )
+    with pytest.raises(AssertionError):
+        env.where(jnp.array([True]), reset_state, state)
+
+
 def test_warp_computes_in_float32_under_x64():
     with jax.enable_x64(True):
         phys = physics.MjxWarp(physics.load(ASSET))

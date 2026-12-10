@@ -20,6 +20,7 @@ class Physics[Data](Protocol):
     def mj_model(self) -> structs.MjModel: ...
     def init(self, qpos: chex.Array, qvel: chex.Array, /) -> Data: ...
     def step(self, data: Data, ctrl: chex.Array, nstep: int, /) -> Data: ...
+    def where(self, done: jax.Array, fresh: Data, data: Data, /) -> Data: ...
 
 
 class Backend[Data](Protocol):
@@ -103,6 +104,7 @@ class Env[Data, Obs, Act]:
 
         physics.init(qpos, qvel) -> data
         physics.step(data, control, nstep) -> data
+        physics.where(done, fresh, data) -> data
         task.frame_skip
         task.reset(key, physics) -> data
         task.ctrl(action) -> control
@@ -124,6 +126,7 @@ class Env[Data, Obs, Act]:
         reset: Begin an episode.
         step: Advance one control step.
         obs: Read the current observation.
+        where: Select between a reset state and a running state.
     """
 
     spec: Spec
@@ -179,6 +182,17 @@ class Env[Data, Obs, Act]:
             trun=jnp.bool_(False),
         )
         return step, dataclasses.replace(state, data=data)
+
+    def where(
+        self, done: jax.Array, reset_state: Env.State[Data], state: Env.State[Data]
+    ) -> Env.State[Data]:
+        """Take ``reset_state`` if the scalar ``done`` is true, else ``state``.
+
+        Use this instead of ``jax.tree.map`` to reset some worlds of a ``vmap``
+        batch; backends may share buffers across worlds that must not be selected.
+        """
+        chex.assert_shape(done, ())
+        return self.State(data=self.physics.where(done, reset_state.data, state.data))
 
     def obs(self, state: Env.State[Data]) -> Obs:
         """Read the current observation."""

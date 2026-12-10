@@ -129,6 +129,7 @@ class Mjx:
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
+        where: Select between fresh and running data of one world.
     """
 
     mj_model: structs.MjModel
@@ -155,6 +156,10 @@ class Mjx:
             native = mjx.rne_postconstraint(self.model, native)
         return _mjx_view(native)
 
+    def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
+        """Take ``fresh`` if the scalar ``done`` is true, else ``data``."""
+        return _mjx_view(data.native.where(done, fresh.native))
+
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class MjxWarp:
@@ -177,6 +182,7 @@ class MjxWarp:
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
+        where: Select between fresh and running data of one world.
     """
 
     mj_model: structs.MjModel
@@ -215,6 +221,10 @@ class MjxWarp:
         ctrl = jnp.asarray(ctrl, jnp.float32)
         return _mjx_view(_mjx_step(self.model, data.native, ctrl, nstep))
 
+    def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
+        """Take ``fresh`` if the scalar ``done`` is true, else ``data``, keeping shared buffers."""
+        return _mjx_view(data.native.where(done, fresh.native))
+
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Mujoco:
@@ -232,6 +242,7 @@ class Mujoco:
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
+        where: Select between fresh and running data of one world.
     """
 
     mj_model: structs.MjModel
@@ -250,6 +261,12 @@ class Mujoco:
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         host_step = functools.partial(self._host_step, nstep=nstep)
         return jax.pure_callback(host_step, self._shapes(), data, ctrl, vmap_method="sequential")
+
+    def where(
+        self, done: jax.Array, fresh: Data[jax.Array], data: Data[jax.Array]
+    ) -> Data[jax.Array]:
+        """Take ``fresh`` if the scalar ``done`` is true, else ``data``."""
+        return jax.tree.map(lambda f, d: jnp.where(done, f, d), fresh, data)
 
     def _shapes(self) -> Data[jax.ShapeDtypeStruct]:
         """Shapes and dtypes of the data of one world."""
