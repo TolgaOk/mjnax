@@ -100,6 +100,21 @@ def load(path: str | Path) -> structs.MjModel:
     return structs.MjModel.from_xml_path(str(path))
 
 
+def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) -> mjx.Data:
+    """Hold ``ctrl`` for ``nstep`` MJX steps."""
+    native = native.replace(ctrl=ctrl)
+    return jax.lax.fori_loop(0, nstep, lambda _, d: mjx.step(model, d), native)
+
+
+def _mjx_view(native: mjx.Data) -> Data[mjx.Data]:
+    """Expose MJX data of any implementation through the common view."""
+    public = native.__dataclass_fields__
+    fields = {
+        name: getattr(native if name in public else native._impl, name) for name in STATE + DERIVED
+    }
+    return Data(**fields, native=native)
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class Mjx:
     """Step MJX with its JAX implementation.
@@ -126,26 +141,16 @@ class Mjx:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
-        data = mjx.make_data(self.model, impl="jax").replace(qpos=qpos, qvel=qvel)
-        return self._view(mjx.forward(self.model, data))
+        native = mjx.make_data(self.model, impl="jax").replace(qpos=qpos, qvel=qvel)
+        return _mjx_view(mjx.forward(self.model, native))
 
     def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
-        native = data.native.replace(ctrl=ctrl)
-        native = jax.lax.fori_loop(0, nstep, lambda _, d: mjx.step(self.model, d), native)
+        native = _mjx_step(self.model, data.native, ctrl, nstep)
         if self.contact_forces:
             native = mjx.rne_postconstraint(self.model, native)
-        return self._view(native)
-
-    def _view(self, native: mjx.Data) -> Data[mjx.Data]:
-        """Expose the native data through the common view."""
-        public = native.__dataclass_fields__
-        fields = {
-            name: getattr(native if name in public else native._impl, name)
-            for name in STATE + DERIVED
-        }
-        return Data(**fields, native=native)
+        return _mjx_view(native)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
