@@ -10,6 +10,7 @@ match Gymnasium to floating-point rounding; resets match in distribution.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -77,6 +78,22 @@ def _noisy_reset(key: jax.Array, phys: Physics[Data], scale: float, normal_qvel:
     else:
         qvel = jrd.uniform(key_vel, (nv,), minval=-scale, maxval=scale)
     return phys.init(qpos, qvel)
+
+
+def _rejection_sample(
+    key: jax.Array,
+    sample: Callable[[jax.Array], jax.Array],
+    accept: Callable[[jax.Array], jax.Array],
+) -> jax.Array:
+    """Draw from ``sample`` until ``accept`` holds, as Gymnasium's resets do."""
+
+    def redraw(carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        """Draw a new candidate with a fresh key."""
+        key, sub = jrd.split(carry[0])
+        return key, sample(sub)
+
+    key, sub = jrd.split(key)
+    return jax.lax.while_loop(lambda c: ~accept(c[1]), redraw, (key, sample(sub)))[1]
 
 
 def _square_sum(x: jax.Array) -> jax.Array:
@@ -535,6 +552,216 @@ class HumanoidStandup:
 
 
 @dataclasses.dataclass(frozen=True)
+class InvertedPendulum:
+    """Balance a pole on a cart.
+
+    Attributes:
+        frame_skip: Physics steps per control step.
+        reset_noise_scale: Half-width of the uniform reset noise.
+    """
+
+    frame_skip: int
+    reset_noise_scale: float
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Perturb positions and velocities uniformly."""
+        return _noisy_reset(key, phys, self.reset_noise_scale, normal_qvel=False)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Positions and velocities."""
+        return jnp.concatenate([data.qpos, data.qvel])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """One while the pole stays up."""
+        return 1.0 - self.term(data, act, next_data)
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate on a non-finite observation or a pole angle beyond 0.2."""
+        obs = self.obs(next_data)
+        return ~jnp.all(jnp.isfinite(obs)) | (jnp.abs(obs[1]) > 0.2)
+
+
+@dataclasses.dataclass(frozen=True)
+class InvertedDoublePendulum:
+    """Balance a two-link pole on a cart.
+
+    Attributes:
+        frame_skip: Physics steps per control step.
+        healthy_reward: Reward per step before termination.
+        reset_noise_scale: Scale of the uniform position and normal velocity noise.
+    """
+
+    frame_skip: int
+    healthy_reward: float
+    reset_noise_scale: float
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Perturb positions uniformly and velocities normally."""
+        return _noisy_reset(key, phys, self.reset_noise_scale, normal_qvel=True)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Cart position, link angle features, clipped velocities and constraint force."""
+        return jnp.concatenate(
+            [
+                data.qpos[:1],
+                jnp.sin(data.qpos[1:]),
+                jnp.cos(data.qpos[1:]),
+                jnp.clip(data.qvel, -10, 10),
+                jnp.clip(data.qfrc_constraint, -10, 10)[:1],
+            ]
+        )
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Alive bonus minus tip distance and link velocity penalties."""
+        x, y = next_data.site_xpos[0, 0], next_data.site_xpos[0, 2]
+        v1, v2 = next_data.qvel[1], next_data.qvel[2]
+        dist_penalty = 0.01 * x**2 + (y - 2) ** 2
+        vel_penalty = 1e-3 * v1**2 + 5e-3 * v2**2
+        alive_bonus = self.healthy_reward * (1 - self.term(data, act, next_data))
+        return alive_bonus - dist_penalty - vel_penalty
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate once the tip falls to a height of one."""
+        return next_data.site_xpos[0, 2] <= 1
+
+
+@dataclasses.dataclass(frozen=True)
+class Reacher:
+    """Reach a random target with a two-link arm.
+
+    Attributes:
+        frame_skip: Physics steps per control step.
+        fingertip: Body index of the fingertip.
+        target: Body index of the target.
+        reward_dist_weight: Weight of the fingertip distance penalty.
+        reward_control_weight: Weight of the squared action cost.
+    """
+
+    frame_skip: int
+    fingertip: int
+    target: int
+    reward_dist_weight: float
+    reward_control_weight: float
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Perturb the arm, draw a target in a disc of radius 0.2, and hold it still."""
+        key_pos, key_goal, key_vel = jrd.split(key, 3)
+        nq, nv = phys.mj_model.nq, phys.mj_model.nv
+        qpos = jrd.uniform(key_pos, (nq,), minval=-0.1, maxval=0.1) + jnp.asarray(
+            phys.mj_model.qpos0
+        )
+        goal = _rejection_sample(
+            key_goal,
+            lambda k: jrd.uniform(k, (2,), minval=-0.2, maxval=0.2),
+            lambda g: jnp.linalg.norm(g) < 0.2,
+        )
+        qvel = jrd.uniform(key_vel, (nv,), minval=-5e-3, maxval=5e-3)
+        return phys.init(qpos.at[-2:].set(goal), qvel.at[-2:].set(0.0))
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def offset(self, data: Data) -> jax.Array:
+        """Fingertip position relative to the target."""
+        return data.xpos[self.fingertip] - data.xpos[self.target]
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Joint angle features, target position, joint velocities, and planar offset."""
+        theta = data.qpos[:2]
+        return jnp.concatenate(
+            [jnp.cos(theta), jnp.sin(theta), data.qpos[2:], data.qvel[:2], self.offset(data)[:2]]
+        )
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Negative fingertip distance minus the control cost, after the step."""
+        reward_dist = -jnp.linalg.norm(self.offset(next_data)) * self.reward_dist_weight
+        reward_ctrl = -_square_sum(act) * self.reward_control_weight
+        return reward_dist + reward_ctrl
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Never terminate."""
+        return jnp.bool_(False)
+
+
+@dataclasses.dataclass(frozen=True)
+class Pusher:
+    """Push a cylinder to a goal with a seven-joint arm.
+
+    Attributes:
+        frame_skip: Physics steps per control step.
+        tips_arm: Body index of the arm tip.
+        object: Body index of the cylinder.
+        goal: Body index of the goal.
+        reward_near_weight: Weight of the tip-to-cylinder distance penalty.
+        reward_dist_weight: Weight of the cylinder-to-goal distance penalty.
+        reward_control_weight: Weight of the squared action cost.
+    """
+
+    frame_skip: int
+    tips_arm: int
+    object: int
+    goal: int
+    reward_near_weight: float
+    reward_dist_weight: float
+    reward_control_weight: float
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Draw a cylinder position more than 0.17 from the goal at the origin."""
+        key_cyl, key_vel = jrd.split(key)
+        nv = phys.mj_model.nv
+        goal = jnp.zeros(2)
+        cylinder = _rejection_sample(
+            key_cyl,
+            lambda k: jrd.uniform(
+                k, (2,), minval=jnp.array([-0.3, -0.2]), maxval=jnp.array([0.0, 0.2])
+            ),
+            lambda c: jnp.linalg.norm(c - goal) > 0.17,
+        )
+        qpos = jnp.asarray(phys.mj_model.qpos0).at[-4:-2].set(cylinder).at[-2:].set(goal)
+        qvel = jrd.uniform(key_vel, (nv,), minval=-5e-3, maxval=5e-3).at[-4:].set(0.0)
+        return phys.init(qpos, qvel)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Arm joint positions and velocities, and the tip, cylinder, and goal positions."""
+        return jnp.concatenate(
+            [
+                data.qpos[:7],
+                data.qvel[:7],
+                data.xpos[self.tips_arm],
+                data.xpos[self.object],
+                data.xpos[self.goal],
+            ]
+        )
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Negative distances and control cost, after the step."""
+        obj = next_data.xpos[self.object]
+        reward_near = (
+            -jnp.linalg.norm(obj - next_data.xpos[self.tips_arm]) * self.reward_near_weight
+        )
+        reward_dist = -jnp.linalg.norm(obj - next_data.xpos[self.goal]) * self.reward_dist_weight
+        reward_ctrl = -_square_sum(act) * self.reward_control_weight
+        return reward_dist + reward_ctrl + reward_near
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Never terminate."""
+        return jnp.bool_(False)
+
+
+@dataclasses.dataclass(frozen=True)
 class HopperRecipe:
     """Configuration of ``gymnasium/Hopper-v5``; fields follow ``HopperEnv``.
 
@@ -897,6 +1124,131 @@ class HumanoidStandupRecipe:
         return _build(self.name, mj_model, task, self.backend, True, 1000)
 
 
+@dataclasses.dataclass(frozen=True)
+class InvertedPendulumRecipe:
+    """Configuration of ``gymnasium/InvertedPendulum-v5``; fields follow ``InvertedPendulumEnv``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        solver: Constraint solver.
+        frame_skip: Physics steps per control step.
+        reset_noise_scale: Half-width of the uniform reset noise.
+    """
+
+    name: ClassVar[str] = "gymnasium/InvertedPendulum-v5"
+    backend: Backend[Data] = physics.Mjx
+    solver: Solver = "newton"
+    frame_skip: int = 2
+    reset_noise_scale: float = 1e-2
+
+    def build(self) -> GymnasiumEnv:
+        """Build the environment."""
+        mj_model = _load("inverted_pendulum.xml", self.solver)
+        task = InvertedPendulum(
+            frame_skip=self.frame_skip, reset_noise_scale=self.reset_noise_scale
+        )
+        return _build(self.name, mj_model, task, self.backend, False, 1000)
+
+
+@dataclasses.dataclass(frozen=True)
+class InvertedDoublePendulumRecipe:
+    """Configuration of ``gymnasium/InvertedDoublePendulum-v5``; fields follow
+    ``InvertedDoublePendulumEnv``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        solver: Constraint solver.
+        frame_skip: Physics steps per control step.
+        healthy_reward: Reward per step before termination.
+        reset_noise_scale: Scale of the uniform position and normal velocity noise.
+    """
+
+    name: ClassVar[str] = "gymnasium/InvertedDoublePendulum-v5"
+    backend: Backend[Data] = physics.Mjx
+    solver: Solver = "newton"
+    frame_skip: int = 5
+    healthy_reward: float = 10.0
+    reset_noise_scale: float = 0.1
+
+    def build(self) -> GymnasiumEnv:
+        """Build the environment."""
+        mj_model = _load("inverted_double_pendulum.xml", self.solver)
+        task = InvertedDoublePendulum(
+            frame_skip=self.frame_skip,
+            healthy_reward=self.healthy_reward,
+            reset_noise_scale=self.reset_noise_scale,
+        )
+        return _build(self.name, mj_model, task, self.backend, False, 1000)
+
+
+@dataclasses.dataclass(frozen=True)
+class ReacherRecipe:
+    """Configuration of ``gymnasium/Reacher-v5``; fields follow ``ReacherEnv``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        solver: Constraint solver.
+        frame_skip: Physics steps per control step.
+        reward_dist_weight: Weight of the fingertip distance penalty.
+        reward_control_weight: Weight of the squared action cost.
+    """
+
+    name: ClassVar[str] = "gymnasium/Reacher-v5"
+    backend: Backend[Data] = physics.Mjx
+    solver: Solver = "newton"
+    frame_skip: int = 2
+    reward_dist_weight: float = 1.0
+    reward_control_weight: float = 1.0
+
+    def build(self) -> GymnasiumEnv:
+        """Build the environment."""
+        mj_model = _load("reacher.xml", self.solver)
+        task = Reacher(
+            frame_skip=self.frame_skip,
+            fingertip=mj_model.body("fingertip").id,
+            target=mj_model.body("target").id,
+            reward_dist_weight=self.reward_dist_weight,
+            reward_control_weight=self.reward_control_weight,
+        )
+        return _build(self.name, mj_model, task, self.backend, False, 50)
+
+
+@dataclasses.dataclass(frozen=True)
+class PusherRecipe:
+    """Configuration of ``gymnasium/Pusher-v5``; fields follow ``PusherEnv``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        solver: Constraint solver.
+        frame_skip: Physics steps per control step.
+        reward_near_weight: Weight of the tip-to-cylinder distance penalty.
+        reward_dist_weight: Weight of the cylinder-to-goal distance penalty.
+        reward_control_weight: Weight of the squared action cost.
+    """
+
+    name: ClassVar[str] = "gymnasium/Pusher-v5"
+    backend: Backend[Data] = physics.Mjx
+    solver: Solver = "newton"
+    frame_skip: int = 5
+    reward_near_weight: float = 0.5
+    reward_dist_weight: float = 1.0
+    reward_control_weight: float = 0.1
+
+    def build(self) -> GymnasiumEnv:
+        """Build the environment."""
+        mj_model = _load("pusher_v5.xml", self.solver)
+        task = Pusher(
+            frame_skip=self.frame_skip,
+            tips_arm=mj_model.body("tips_arm").id,
+            object=mj_model.body("object").id,
+            goal=mj_model.body("goal").id,
+            reward_near_weight=self.reward_near_weight,
+            reward_dist_weight=self.reward_dist_weight,
+            reward_control_weight=self.reward_control_weight,
+        )
+        return _build(self.name, mj_model, task, self.backend, False, 100)
+
+
 RECIPES = (
     HopperRecipe(),
     Walker2dRecipe(),
@@ -905,4 +1257,8 @@ RECIPES = (
     AntRecipe(),
     HumanoidRecipe(),
     HumanoidStandupRecipe(),
+    InvertedPendulumRecipe(),
+    InvertedDoublePendulumRecipe(),
+    ReacherRecipe(),
+    PusherRecipe(),
 )
