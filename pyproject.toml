@@ -64,3 +64,9 @@ dev = [
     "ty==0.0.58",
     "warp-lang==1.17.0",
 ]
+reference = [
+    "gymnasium[mujoco]==1.4.0",
+]
+
+[tool.uv]
+default-groups = ["dev", "reference"]
