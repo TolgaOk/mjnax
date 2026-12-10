@@ -20,9 +20,9 @@ uv sync
 ```python
 import jax
 import jax.numpy as jnp
-from mjnax import registry
+from mjnax import env
 
-env = registry.make("classic/Pendulum-v0", reset_noise_scale=0.1)
+env = env.make("classic/Pendulum-v0", reset_noise_scale=0.1)
 key = jax.random.key(0)
 obs, state = env.reset(key, env.init(key))
 step, state = jax.jit(env.step)(key, jnp.zeros(1), state)
@@ -48,7 +48,7 @@ frames = render(env.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T, H, W
 | `classic/CartPole-v0` | `(5,)` | `(1,)` in `[-1, 1]` |
 | `classic/DiscreteCartPole-v0` | one-hot `(9317,)` | one-hot `(3,)` |
 
-`registry.names()` lists the registered environments. The [design document](docs/wiki/Design.md) describes the components and the planned environment and dataset families.
+`mjnax.env.names()` lists the registered environments. The [design document](docs/wiki/Design.md) describes the components and the planned environment and dataset families.
 
 ## Development
 

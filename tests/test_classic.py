@@ -9,8 +9,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mjnax import registry
-from mjnax.env import Box, Env, check_space
+from mjnax.env import registry
+from mjnax.env.env import Box, Env, check_space
 
 CLASSIC = [name for name in registry.names() if name.startswith("classic/")]
 

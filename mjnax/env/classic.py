@@ -19,9 +19,9 @@ import jax.random as jrd
 import numpy as np
 from mujoco import mjx
 
-from mjnax import physics
-from mjnax.env import Box, Env, Spec
-from mjnax.physics import Physics
+from mjnax.env import physics
+from mjnax.env.env import Box, Env, Spec
+from mjnax.env.physics import Physics
 
 _ASSETS = Path(__file__).parents[1] / "assets"
 

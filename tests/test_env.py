@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 from mujoco import mjx
 
-from mjnax import physics, registry
-from mjnax.env import Box, Env, Spec, check_space
+from mjnax.env import physics, registry
+from mjnax.env.env import Box, Env, Spec, check_space
 from mjnax.render import render
 
 ASSET = Path(__file__).parents[1] / "mjnax" / "assets" / "pendulum.xml"

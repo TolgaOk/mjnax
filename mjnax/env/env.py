@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from chex import dataclass
 
-from mjnax.physics import Physics
+from mjnax.env.physics import Physics
 
 
 class Task[Data, Obs, Act](Protocol):

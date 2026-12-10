@@ -5,8 +5,8 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, ClassVar, Protocol
 
-from mjnax.env import Env
-from mjnax.tasks import classic
+from mjnax.env import classic
+from mjnax.env.env import Env
 
 
 class Recipe(Protocol):
