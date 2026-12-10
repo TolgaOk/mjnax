@@ -6,8 +6,9 @@ from collections.abc import Callable
 from typing import Any
 
 from mjnax.env import Env
+from mjnax.tasks import classic
 
-_REGISTRY: dict[str, Callable[..., Env[Any]]] = {}
+_REGISTRY: dict[str, Callable[..., Env[Any]]] = {**classic.REGISTRY}
 
 
 def names() -> list[str]:
