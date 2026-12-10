@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from mujoco import _functions as functions
 from mujoco import _structs as structs
 from mujoco.mjx.warp import types as warp_types
 
@@ -169,6 +170,24 @@ def test_backend_casts_inputs_to_its_precision(backend):
         data = phys.init(jnp.zeros(1, jnp.float32), jnp.zeros(1, jnp.float32))
         stepped = jax.jit(phys.step, static_argnums=2)(data, jnp.ones(1, jnp.float32), 2)
         assert stepped.qpos.dtype == data.qpos.dtype
+
+
+def test_mujoco_keeps_float64_in_callbacks():
+    mj_model = physics.load(ASSET)
+    expected = []
+    for angle in (0.1, 0.3):
+        mj_data = structs.MjData(mj_model)
+        mj_data.qpos[:] = angle
+        mj_data.ctrl[:] = 0.7
+        functions.mj_step(mj_model, mj_data, 6)
+        expected.append(mj_data.qpos.copy())
+    with jax.enable_x64(True):
+        phys = physics.Mujoco(mj_model)
+        step = lambda d, _: (phys.step(d, jnp.array([0.7]), 2), None)  # noqa: E731
+        rollout = lambda q: jax.lax.scan(step, phys.init(q, jnp.zeros(1)), None, length=3)[0]  # noqa: E731
+        data = jax.vmap(rollout)(jnp.array([[0.1], [0.3]]))
+        assert data.qpos.dtype == jnp.float64
+        np.testing.assert_array_equal(data.qpos, np.array(expected))
 
 
 @pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])

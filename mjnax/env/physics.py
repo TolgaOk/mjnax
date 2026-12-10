@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -229,6 +230,34 @@ class MjxWarp:
         return _mjx_view(data.native.where(done, fresh.native))
 
 
+def _device_to_bits(value: chex.Array, dtype: np.dtype) -> jax.Array:
+    """Bits of ``value`` at ``dtype`` as ``uint32`` words along a new last axis.
+
+    Callbacks pass ``uint32`` unchanged, whereas floats are converted to the x64
+    setting of the thread that runs the callback, which need not be the caller's.
+    """
+    bits = jax.lax.bitcast_convert_type(jnp.asarray(value, dtype), jnp.uint32)
+    return bits if bits.ndim > jnp.ndim(value) else bits[..., None]
+
+
+def _device_from_bits(bits: jax.Array, dtype: np.dtype) -> jax.Array:
+    """Reinterpret ``uint32`` words as ``dtype`` values."""
+    value = jax.lax.bitcast_convert_type(bits, dtype)
+    return value[..., 0] if value.ndim == bits.ndim else value
+
+
+def _host_to_bits(value: np.ndarray, dtype: np.dtype) -> np.ndarray:
+    """Bits of ``value`` at ``dtype`` as ``uint32`` words along a new last axis."""
+    words = np.dtype(dtype).itemsize // 4
+    flat = np.ascontiguousarray(value, dtype=dtype).view(np.uint32)
+    return flat.reshape(*np.shape(value), words)
+
+
+def _host_from_bits(bits: np.ndarray, dtype: np.dtype) -> np.ndarray:
+    """Reinterpret ``uint32`` words as ``dtype`` values."""
+    return np.ascontiguousarray(bits).view(dtype).reshape(np.shape(bits)[:-1])
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class Mujoco:
     """Step C MuJoCo on the host through ``jax.pure_callback``.
@@ -255,15 +284,14 @@ class Mujoco:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
-        return jax.pure_callback(
-            self._host_init, self._shapes(), qpos, qvel, vmap_method="sequential"
-        )
+        return self._call(self._host_init, qpos, qvel)
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         host_step = functools.partial(self._host_step, nstep=nstep)
-        return jax.pure_callback(host_step, self._shapes(), data, ctrl, vmap_method="sequential")
+        state = (data.qpos, data.qvel, data.act, data.time, data.native)
+        return self._call(host_step, *state, ctrl)
 
     def where(
         self, done: jax.Array, fresh: Data[jax.Array], data: Data[jax.Array]
@@ -271,26 +299,45 @@ class Mujoco:
         """Take ``fresh`` if the scalar ``done`` is true, else ``data``."""
         return jax.tree.map(lambda f, d: jnp.where(done, f, d), fresh, data)
 
-    def _shapes(self) -> Data[jax.ShapeDtypeStruct]:
-        """Shapes and dtypes of the data of one world."""
-        mj_data = structs.MjData(self.mj_model)
+    def _call(self, host: Callable[..., Data[np.ndarray]], *args: chex.Array) -> Data[jax.Array]:
+        """Run ``host`` on float ``args`` as a callback at JAX's default precision.
+
+        Inputs and outputs cross the callback as ``uint32`` bits, so their precision
+        is fixed at trace time.
+        """
         dtype = jnp.result_type(float)
+
+        def unpacked(*bits: np.ndarray) -> Data[np.ndarray]:
+            """Decode the inputs, run ``host``, and encode its outputs."""
+            data = host(*(_host_from_bits(b, dtype) for b in bits))
+            return jax.tree.map(lambda x: _host_to_bits(x, dtype), data)
+
+        bits = [_device_to_bits(arg, dtype) for arg in args]
+        out = jax.pure_callback(unpacked, self._shapes(dtype), *bits, vmap_method="sequential")
+        return jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
+
+    def _shapes(self, dtype: np.dtype) -> Data[jax.ShapeDtypeStruct]:
+        """Shapes of the bits of the data of one world at ``dtype``."""
+        mj_data = structs.MjData(self.mj_model)
         fields = {name: np.asarray(getattr(mj_data, name)) for name in STATE + DERIVED}
         fields["xmat"] = fields["xmat"].reshape(-1, 3, 3)
         fields["site_xmat"] = fields["site_xmat"].reshape(-1, 3, 3)
+        words = np.dtype(dtype).itemsize // 4
         shapes: dict[str, Any] = {
-            name: jax.ShapeDtypeStruct(value.shape, dtype) for name, value in fields.items()
+            name: jax.ShapeDtypeStruct((*value.shape, words), np.uint32)
+            for name, value in fields.items()
         }
-        warmstart = jax.ShapeDtypeStruct(mj_data.qacc_warmstart.shape, dtype)
+        warmstart = jax.ShapeDtypeStruct((*mj_data.qacc_warmstart.shape, words), np.uint32)
         return Data(**shapes, native=warmstart)
 
     def _export(self, mj_data: structs.MjData) -> Data[np.ndarray]:
-        """Copy host data into the common view at JAX's default float precision."""
-        dtype = jnp.result_type(float)
-        fields = {name: np.asarray(getattr(mj_data, name), dtype=dtype) for name in STATE + DERIVED}
+        """Copy host data into the common view."""
+        fields: dict[str, Any] = {
+            name: np.array(getattr(mj_data, name)) for name in STATE + DERIVED
+        }
         fields["xmat"] = fields["xmat"].reshape(-1, 3, 3)
         fields["site_xmat"] = fields["site_xmat"].reshape(-1, 3, 3)
-        return Data(**fields, native=np.asarray(mj_data.qacc_warmstart, dtype=dtype))
+        return Data(**fields, native=np.array(mj_data.qacc_warmstart))
 
     def _host_init(self, qpos: np.ndarray, qvel: np.ndarray) -> Data[np.ndarray]:
         """Set the state and run ``mj_forward`` on the host."""
@@ -300,13 +347,24 @@ class Mujoco:
         functions.mj_forward(self.mj_model, mj_data)
         return self._export(mj_data)
 
-    def _host_step(self, data: Data[np.ndarray], ctrl: np.ndarray, nstep: int) -> Data[np.ndarray]:
+    def _host_step(
+        self,
+        qpos: np.ndarray,
+        qvel: np.ndarray,
+        act: np.ndarray,
+        time: np.ndarray,
+        warmstart: np.ndarray,
+        ctrl: np.ndarray,
+        *,
+        nstep: int,
+    ) -> Data[np.ndarray]:
         """Restore the state, step C MuJoCo, and export the result."""
         mj_data = structs.MjData(self.mj_model)
-        for name in ("qpos", "qvel", "act"):
-            getattr(mj_data, name)[:] = getattr(data, name)
-        mj_data.time = float(data.time)
-        mj_data.qacc_warmstart[:] = data.native
+        mj_data.qpos[:] = qpos
+        mj_data.qvel[:] = qvel
+        mj_data.act[:] = act
+        mj_data.time = float(time)
+        mj_data.qacc_warmstart[:] = warmstart
         mj_data.ctrl[:] = ctrl
         functions.mj_step(self.mj_model, mj_data, nstep)
         if self.contact_forces:
