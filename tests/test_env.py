@@ -16,7 +16,7 @@ from mjnax.env.env import Box, Env, Physics, Spec, check_space
 from mjnax.render import render
 
 ASSET = Path(__file__).parents[1] / "mjnax" / "assets" / "pendulum.xml"
-BACKENDS = [physics.MjxJax]
+BACKENDS = [physics.MjxJax, physics.Mujoco]
 
 type Data = physics.Data[Any]
 type Named = dict[str, jax.Array]
@@ -106,6 +106,21 @@ def test_backend_init_checks_shapes(backend):
         phys.init(jnp.zeros(phys.mj_model.nq + 1), jnp.zeros(phys.mj_model.nv))
 
 
+def test_mjx_matches_mujoco_in_float64():
+    with jax.enable_x64(True):
+        mj_model = physics.load(ASSET)
+        mjx_jax, mujoco = physics.MjxJax(mj_model), physics.Mujoco(mj_model)
+        qpos, qvel, ctrl = jnp.array([0.3]), jnp.array([-0.5]), jnp.array([0.7])
+        data_a, data_b = mjx_jax.init(qpos, qvel), mujoco.init(qpos, qvel)
+        for _ in range(25):
+            data_a = mjx_jax.step(data_a, ctrl, 4)
+            data_b = mujoco.step(data_b, ctrl, 4)
+        for name in physics.STATE + physics.DERIVED:
+            np.testing.assert_allclose(
+                getattr(data_a, name), getattr(data_b, name), atol=1e-10, err_msg=name
+            )
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_env_step_returns_transition_matching_spec(backend):
     env = make_env(backend)
@@ -174,8 +189,9 @@ def test_make_rejects_unknown_name():
 
 
 def test_make_overrides_recipe_fields_without_changing_default():
-    env = registry.make("classic/Pendulum-v0", frame_skip=2)
+    env = registry.make("classic/Pendulum-v0", frame_skip=2, backend=physics.Mujoco)
     assert np.isclose(env.spec.dt, 2 * env.physics.mj_model.opt.timestep)
+    assert isinstance(env.physics, physics.Mujoco)
     default = registry.make("classic/Pendulum-v0")
     assert np.isclose(default.spec.dt, 4 * default.physics.mj_model.opt.timestep)
     assert isinstance(default.physics, physics.MjxJax)

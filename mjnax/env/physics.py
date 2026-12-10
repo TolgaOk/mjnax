@@ -5,6 +5,8 @@ that tasks read, together with a ``native`` payload that only the backend uses.
 
 - :class:`MjxJax` steps MJX on its JAX implementation; differentiable and
   available on every accelerator.
+- :class:`Mujoco` steps C MuJoCo on the host through ``jax.pure_callback``; it is
+  the reference against which the other backends are compared.
 """
 
 from __future__ import annotations
@@ -12,10 +14,14 @@ from __future__ import annotations
 import dataclasses
 import functools
 from pathlib import Path
+from typing import Any
 
 import chex
 import jax
+import jax.numpy as jnp
+import numpy as np
 from chex import dataclass
+from mujoco import _functions as functions
 from mujoco import _structs as structs
 from mujoco import mjx
 
@@ -140,3 +146,81 @@ class MjxJax:
             for name in STATE + DERIVED
         }
         return Data(**fields, native=native)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Mujoco:
+    """Step C MuJoCo on the host through ``jax.pure_callback``.
+
+    The simulation continues from the state fields and the solver warm start kept
+    in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable,
+    and batched worlds are stepped sequentially.
+
+    Attributes:
+        mj_model: Host MuJoCo model.
+        contact_forces: Compute ``cfrc_ext`` after each step with
+            ``mj_rnePostConstraint``.
+
+    Public methods:
+        init: Create data at a generalized position and velocity.
+        step: Advance a number of physics steps under constant control.
+    """
+
+    mj_model: structs.MjModel
+    contact_forces: bool = False
+
+    def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[jax.Array]:
+        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
+        chex.assert_shape(qpos, (self.mj_model.nq,))
+        chex.assert_shape(qvel, (self.mj_model.nv,))
+        return jax.pure_callback(
+            self._host_init, self._shapes(), qpos, qvel, vmap_method="sequential"
+        )
+
+    def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
+        """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
+        chex.assert_shape(ctrl, (self.mj_model.nu,))
+        host_step = functools.partial(self._host_step, nstep=nstep)
+        return jax.pure_callback(host_step, self._shapes(), data, ctrl, vmap_method="sequential")
+
+    def _shapes(self) -> Data[jax.ShapeDtypeStruct]:
+        """Shapes and dtypes of the data of one world."""
+        mj_data = structs.MjData(self.mj_model)
+        dtype = jnp.result_type(float)
+        fields = {name: np.asarray(getattr(mj_data, name)) for name in STATE + DERIVED}
+        fields["xmat"] = fields["xmat"].reshape(-1, 3, 3)
+        fields["site_xmat"] = fields["site_xmat"].reshape(-1, 3, 3)
+        shapes: dict[str, Any] = {
+            name: jax.ShapeDtypeStruct(value.shape, dtype) for name, value in fields.items()
+        }
+        warmstart = jax.ShapeDtypeStruct(mj_data.qacc_warmstart.shape, dtype)
+        return Data(**shapes, native=warmstart)
+
+    def _export(self, mj_data: structs.MjData) -> Data[np.ndarray]:
+        """Copy host data into the common view at JAX's default float precision."""
+        dtype = jnp.result_type(float)
+        fields = {name: np.asarray(getattr(mj_data, name), dtype=dtype) for name in STATE + DERIVED}
+        fields["xmat"] = fields["xmat"].reshape(-1, 3, 3)
+        fields["site_xmat"] = fields["site_xmat"].reshape(-1, 3, 3)
+        return Data(**fields, native=np.asarray(mj_data.qacc_warmstart, dtype=dtype))
+
+    def _host_init(self, qpos: np.ndarray, qvel: np.ndarray) -> Data[np.ndarray]:
+        """Set the state and run ``mj_forward`` on the host."""
+        mj_data = structs.MjData(self.mj_model)
+        mj_data.qpos[:] = qpos
+        mj_data.qvel[:] = qvel
+        functions.mj_forward(self.mj_model, mj_data)
+        return self._export(mj_data)
+
+    def _host_step(self, data: Data[np.ndarray], ctrl: np.ndarray, nstep: int) -> Data[np.ndarray]:
+        """Restore the state, step C MuJoCo, and export the result."""
+        mj_data = structs.MjData(self.mj_model)
+        for name in ("qpos", "qvel", "act"):
+            getattr(mj_data, name)[:] = getattr(data, name)
+        mj_data.time = float(data.time)
+        mj_data.qacc_warmstart[:] = data.native
+        mj_data.ctrl[:] = ctrl
+        functions.mj_step(self.mj_model, mj_data, nstep)
+        if self.contact_forces:
+            functions.mj_rnePostConstraint(self.mj_model, mj_data)
+        return self._export(mj_data)
