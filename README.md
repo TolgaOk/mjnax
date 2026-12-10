@@ -63,7 +63,8 @@ Currently supported environments.
 |:------------------:|:----------------:|:----------------:|
 |  Pendulum          |Continuous [3]    |Continuous [1]    |
 |  DiscretePendulum  |Discrete [121]    |Discrete [3]      |
-|  Cartpole          |:x:               |:x:               |
+|  CartPole          |Continuous [5]    |Continuous [1]    |
+|  DiscreteCartPole  |Discrete [2401]   |Discrete [3]      |
 |  Swimmer           |:x:               |:x:               |
 |  Pusher            |:x:               |:x:               |
 |  Reacher           |:x:               |:x:               |
