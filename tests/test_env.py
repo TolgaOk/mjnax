@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 from mujoco.mjx.warp import types as warp_types
@@ -116,6 +117,17 @@ def test_backend_step_advances_time(backend):
     data = jax.jit(phys.step, static_argnums=2)(data, jnp.zeros(phys.mj_model.nu), 3)
     assert np.isclose(float(data.time), 3 * phys.mj_model.opt.timestep)
     assert data.xmat.shape == (phys.mj_model.nbody, 3, 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_backend_rejects_unimplemented_solver(backend):
+    mj_model = physics.load(ASSET)
+    mj_model.opt.solver = enums.mjtSolver.mjSOL_PGS
+    if enums.mjtSolver.mjSOL_PGS in backend.solvers:
+        backend(mj_model)
+    else:
+        with pytest.raises(ValueError, match="PGS solver"):
+            backend(mj_model)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
