@@ -68,7 +68,7 @@ frames = render(pendulum.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T,
 | `classic/CartPole-v0` | `(5,)` | `(1,)` in `[-1, 1]` |
 | `classic/DiscreteCartPole-v0` | one-hot `(9317,)` | one-hot `(3,)` |
 
-`mjnax.env.names()` lists the registered environments. The [design document](docs/wiki/Design.md) describes the components and the planned environment and dataset families.
+`mjnax.env.names()` lists the registered environments.
 
 ## Development
 
