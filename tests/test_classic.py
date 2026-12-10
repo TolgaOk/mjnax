@@ -2,28 +2,40 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mjnax import registry
-from mjnax.env import Env
+from mjnax.env import Box, Env, check_space
 
 CLASSIC = [name for name in registry.names() if name.startswith("classic/")]
 
 
-def at_pose(env: Env, qpos: list[float], qvel: list[float]) -> Env.State:
+type ClassicEnv = Env[Any, jax.Array, jax.Array]
+
+
+def box(space: object) -> Box:
+    """Narrow a classic space to its single box."""
+    assert isinstance(space, Box)
+    return space
+
+
+def at_pose(env: ClassicEnv, qpos: list[float], qvel: list[float]) -> Env.State:
     """State of ``env`` at a generalized position and velocity."""
     data = env.physics.init(jnp.stack(qpos), jnp.stack(qvel))
     return env.State(data=data)
 
 
-def zero_action(env: Env) -> jax.Array:
+def zero_action(env: ClassicEnv) -> jax.Array:
     """Action that applies zero control."""
-    if env.spec.act_shape == (1,):
-        return jnp.zeros(1)
-    return jax.nn.one_hot(env.spec.act_shape[0] // 2, env.spec.act_shape[0])
+    size = box(env.spec.act).shape[0]
+    if box(env.spec.act).low == 0.0:
+        return jax.nn.one_hot(size // 2, size)
+    return jnp.zeros(size)
 
 
 @pytest.mark.parametrize("name", CLASSIC)
@@ -32,8 +44,10 @@ def test_registered_env_matches_spec(name):
     key = jax.random.key(0)
     obs, state = env.reset(key, env.init(key))
     step, _ = jax.jit(env.step)(key, zero_action(env), state)
-    assert obs.shape == env.spec.obs_shape == step.nobs.shape
-    assert len(env.spec.act_low) == len(env.spec.act_high) == env.spec.act_shape[0]
+    check_space(obs, env.spec.obs)
+    check_space(step.nobs, env.spec.obs)
+    assert np.all(np.asarray(obs) >= box(env.spec.obs).low)
+    assert np.all(np.asarray(obs) <= box(env.spec.obs).high)
     assert np.isclose(env.spec.dt, 4 * env.physics.mj_model.opt.timestep)
 
 
@@ -85,7 +99,7 @@ def test_one_hot_action_selects_evenly_spaced_control(discrete, continuous):
 
 def test_discrete_pendulum_observation_is_one_hot_grid_cell():
     env = registry.make("classic/DiscretePendulum-v0")
-    assert env.spec.obs_shape == (31 * 11,)
+    assert box(env.spec.obs).shape == (31 * 11,)
     angle, vel = np.meshgrid(
         np.linspace(-np.pi, np.pi, 31, endpoint=False) + 1e-3,
         np.linspace(-np.pi, np.pi, 11, endpoint=False) + 1e-3,
@@ -106,7 +120,7 @@ def test_discrete_pendulum_wraps_angle():
 
 def test_discrete_cartpole_observes_cart_velocity():
     env = registry.make("classic/DiscreteCartPole-v0")
-    assert env.spec.obs_shape == (7 * 11 * 11 * 11,)
+    assert box(env.spec.obs).shape == (7 * 11 * 11 * 11,)
     slow = env.obs(at_pose(env, [0.0, 0.0], [-2.0, 0.0]))
     fast = env.obs(at_pose(env, [0.0, 0.0], [2.0, 0.0]))
     assert int(slow.argmax()) != int(fast.argmax())

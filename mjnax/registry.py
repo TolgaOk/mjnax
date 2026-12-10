@@ -15,7 +15,7 @@ class Recipe(Protocol):
     __dataclass_fields__: ClassVar[dict[str, Any]]
     name: ClassVar[str]
 
-    def build(self) -> Env[Any]: ...
+    def build(self) -> Env[Any, Any, Any]: ...
 
 
 _REGISTRY: dict[str, Recipe] = {recipe.name: recipe for recipe in classic.RECIPES}
@@ -37,7 +37,7 @@ def recipe(name: str) -> Recipe:
     return _REGISTRY[name]
 
 
-def make(name: str, **overrides: Any) -> Env[Any]:
+def make(name: str, **overrides: Any) -> Env[Any, Any, Any]:
     """Build a registered environment with recipe fields overridden.
 
     Args:

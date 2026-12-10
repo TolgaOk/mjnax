@@ -16,10 +16,11 @@ from typing import ClassVar
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import numpy as np
 from mujoco import mjx
 
 from mjnax import physics
-from mjnax.env import Env, Spec
+from mjnax.env import Box, Env, Spec
 from mjnax.physics import Physics
 
 _ASSETS = Path(__file__).parents[1] / "assets"
@@ -244,17 +245,20 @@ class DiscreteCartPole:
         return jnp.bool_(False)
 
 
-def _spec(name: str, phys: Physics, obs_dim: int, act_dim: int, low: float) -> Spec:
+def _spec(name: str, phys: Physics, obs: Box, act: Box) -> Spec:
     """Spec of an infinite-horizon classic task."""
-    return Spec(
-        name=name,
-        obs_shape=(obs_dim,),
-        act_shape=(act_dim,),
-        act_low=(low,) * act_dim,
-        act_high=(1.0,) * act_dim,
-        dt=phys.dt,
-        max_eps_len=None,
-    )
+    return Spec(name=name, obs=obs, act=act, dt=phys.dt, max_eps_len=None)
+
+
+def _ctrl_box(phys: Physics) -> Box:
+    """Action space of the motor control range."""
+    ctrlrange = phys.mj_model.actuator_ctrlrange
+    return Box(shape=(phys.mj_model.nu,), low=ctrlrange[:, 0].copy(), high=ctrlrange[:, 1].copy())
+
+
+def _one_hot_box(size: int) -> Box:
+    """Space of one-hot vectors of ``size``."""
+    return Box(shape=(size,), low=0.0, high=1.0)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -272,13 +276,16 @@ class PendulumRecipe:
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
 
-    def build(self) -> Env[mjx.Data]:
+    def build(self) -> Env[mjx.Data, jax.Array, jax.Array]:
         """Build the environment."""
         phys = physics.load(_ASSETS / "pendulum.xml", self.frame_skip, self.impl)
         task = Pendulum(
             pole=phys.mj_model.body("pole").id, reset_noise_scale=self.reset_noise_scale
         )
-        return Env(spec=_spec(self.name, phys, 3, 1, -1.0), physics=phys, task=task)
+        obs = Box(
+            shape=(3,), low=np.array([-1.0, -1.0, -np.inf]), high=np.array([1.0, 1.0, np.inf])
+        )
+        return Env(spec=_spec(self.name, phys, obs, _ctrl_box(phys)), physics=phys, task=task)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -302,7 +309,7 @@ class DiscretePendulumRecipe:
     vel_bins: int = 11
     num_actions: int = 3
 
-    def build(self) -> Env[mjx.Data]:
+    def build(self) -> Env[mjx.Data, jax.Array, jax.Array]:
         """Build the environment."""
         phys = physics.load(_ASSETS / "pendulum.xml", self.frame_skip, self.impl)
         task = DiscretePendulum(
@@ -312,7 +319,7 @@ class DiscretePendulumRecipe:
             num_actions=self.num_actions,
             reset_noise_scale=self.reset_noise_scale,
         )
-        spec = _spec(self.name, phys, task.num_states, task.num_actions, 0.0)
+        spec = _spec(self.name, phys, _one_hot_box(task.num_states), _one_hot_box(task.num_actions))
         return Env(spec=spec, physics=phys, task=task)
 
 
@@ -331,13 +338,15 @@ class CartPoleRecipe:
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
 
-    def build(self) -> Env[mjx.Data]:
+    def build(self) -> Env[mjx.Data, jax.Array, jax.Array]:
         """Build the environment."""
         phys = physics.load(_ASSETS / "cartpole.xml", self.frame_skip, self.impl)
         task = CartPole(
             pole=phys.mj_model.body("pole").id, reset_noise_scale=self.reset_noise_scale
         )
-        return Env(spec=_spec(self.name, phys, 5, 1, -1.0), physics=phys, task=task)
+        bound = np.array([1.0, 1.0, 1.0, np.inf, np.inf])
+        obs = Box(shape=(5,), low=-bound, high=bound)
+        return Env(spec=_spec(self.name, phys, obs, _ctrl_box(phys)), physics=phys, task=task)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -359,7 +368,7 @@ class DiscreteCartPoleRecipe:
     bins: tuple[int, int, int, int] = (7, 11, 11, 11)
     num_actions: int = 3
 
-    def build(self) -> Env[mjx.Data]:
+    def build(self) -> Env[mjx.Data, jax.Array, jax.Array]:
         """Build the environment."""
         phys = physics.load(_ASSETS / "cartpole.xml", self.frame_skip, self.impl)
         task = DiscreteCartPole(
@@ -368,7 +377,7 @@ class DiscreteCartPoleRecipe:
             num_actions=self.num_actions,
             reset_noise_scale=self.reset_noise_scale,
         )
-        spec = _spec(self.name, phys, task.num_states, task.num_actions, 0.0)
+        spec = _spec(self.name, phys, _one_hot_box(task.num_states), _one_hot_box(task.num_actions))
         return Env(spec=spec, physics=phys, task=task)
 
 

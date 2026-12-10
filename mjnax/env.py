@@ -8,50 +8,78 @@ from typing import Protocol
 import chex
 import jax
 import jax.numpy as jnp
+import numpy as np
 from chex import dataclass
 
 from mjnax.physics import Physics
 
 
-class Task[Data](Protocol):
+class Task[Data, Obs, Act](Protocol):
     """MDP semantics consumed by ``Env``."""
 
     def reset(self, key: jax.Array, physics: Physics, /) -> Data: ...
-    def advance(self, key: jax.Array, act: jax.Array, data: Data, physics: Physics, /) -> Data: ...
-    def obs(self, data: Data, /) -> jax.Array: ...
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array: ...
+    def advance(self, key: jax.Array, act: Act, data: Data, physics: Physics, /) -> Data: ...
+    def obs(self, data: Data, /) -> Obs: ...
+    def reward(self, data: Data, act: Act, next_data: Data, /) -> jax.Array: ...
     def term(self, data: Data, /) -> jax.Array: ...
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, eq=False)
+class Box:
+    """Bounded array space.
+
+    Attributes:
+        shape: Array shape.
+        low: Lower bound, broadcastable to ``shape``.
+        high: Upper bound, broadcastable to ``shape``.
+    """
+
+    shape: tuple[int, ...]
+    low: chex.Numeric | np.ndarray = -np.inf
+    high: chex.Numeric | np.ndarray = np.inf
+
+    def __post_init__(self) -> None:
+        """Validate that the bounds broadcast to the shape."""
+        np.broadcast_to(self.low, self.shape)
+        np.broadcast_to(self.high, self.shape)
+
+
+type Space = Box | tuple[Space, ...] | list[Space] | dict[str, Space]
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
 class Spec:
     """Static description of an environment.
 
     Attributes:
         name: Qualified registry name.
-        obs_shape: Observation shape.
-        act_shape: Action shape.
-        act_low: Lower action bound per action dimension.
-        act_high: Upper action bound per action dimension.
+        obs: Observation space, a pytree of :class:`Box` leaves.
+        act: Action space, a pytree of :class:`Box` leaves.
         dt: Control timestep in seconds.
         max_eps_len: Episode limit applied by the caller, or ``None`` for an infinite horizon.
     """
 
     name: str
-    obs_shape: tuple[int, ...]
-    act_shape: tuple[int, ...]
-    act_low: tuple[float, ...]
-    act_high: tuple[float, ...]
+    obs: Space
+    act: Space
     dt: float
     max_eps_len: int | None
 
 
+def check_space(tree: chex.ArrayTree, space: Space) -> None:
+    """Assert that ``tree`` has the structure and leaf shapes of ``space``."""
+    chex.assert_trees_all_equal_structs(tree, jax.tree.map(lambda box: 0, space))
+    jax.tree.map(lambda box, leaf: chex.assert_shape(leaf, box.shape), space, tree)
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
-class Env[Data]:
+class Env[Data, Obs, Act]:
     """Advance a task on MJX physics without automatic resets or time limits.
 
     Type parameters:
         Data: Task data threaded through steps, such as ``mjx.Data``.
+        Obs: Observation pytree.
+        Act: Action pytree.
 
     Required protocols::
 
@@ -62,7 +90,7 @@ class Env[Data]:
         task.term(data) -> termination
 
     Attributes:
-        spec: Static shapes, bounds, timestep, and episode limit.
+        spec: Observation and action spaces, timestep, and episode limit.
         physics: MJX model and control discretization.
         task: Observation, reward, termination, and reset semantics.
 
@@ -79,7 +107,7 @@ class Env[Data]:
 
     spec: Spec
     physics: Physics
-    task: Task[Data]
+    task: Task[Data, Obs, Act]
 
     @dataclass
     class State[D]:
@@ -92,7 +120,7 @@ class Env[Data]:
         data: D
 
     @dataclass
-    class Step:
+    class Step[O]:
         """One transition.
 
         Attributes:
@@ -102,7 +130,7 @@ class Env[Data]:
             trun: Whether the environment truncated the episode; always ``False``.
         """
 
-        nobs: jax.Array
+        nobs: O
         rew: jax.Array
         term: jax.Array
         trun: jax.Array
@@ -111,17 +139,17 @@ class Env[Data]:
         """Create the state of one world at a reset."""
         return self.State(data=self.task.reset(key, self.physics))
 
-    def reset(self, key: jax.Array, state: Env.State[Data]) -> tuple[jax.Array, Env.State[Data]]:
+    def reset(self, key: jax.Array, state: Env.State[Data]) -> tuple[Obs, Env.State[Data]]:
         """Begin an episode and return its first observation."""
         data = self.task.reset(key, self.physics)
         return self.task.obs(data), dataclasses.replace(state, data=data)
 
     def step(
-        self, key: jax.Array, act: chex.Array, state: Env.State[Data]
-    ) -> tuple[Env.Step, Env.State[Data]]:
-        """Advance one control step under ``act: (*act_shape)``."""
-        act = jnp.asarray(act)
-        chex.assert_shape(act, self.spec.act_shape)
+        self, key: jax.Array, act: Act, state: Env.State[Data]
+    ) -> tuple[Env.Step[Obs], Env.State[Data]]:
+        """Advance one control step under an action matching ``spec.act``."""
+        act = jax.tree.map(jnp.asarray, act)
+        check_space(act, self.spec.act)
         data = self.task.advance(key, act, state.data, self.physics)
         step = self.Step(
             nobs=self.task.obs(data),
@@ -131,6 +159,6 @@ class Env[Data]:
         )
         return step, dataclasses.replace(state, data=data)
 
-    def obs(self, state: Env.State[Data]) -> jax.Array:
+    def obs(self, state: Env.State[Data]) -> Obs:
         """Read the current observation."""
         return self.task.obs(state.data)
