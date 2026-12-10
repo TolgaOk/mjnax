@@ -12,7 +12,7 @@ import pytest
 from mjnax.env import registry
 from mjnax.env.env import Box, Env, check_space
 
-CLASSIC = [name for name in registry.names() if name.startswith("classic/")]
+CLASSIC = [name for name in registry.names() if name.startswith("mjnax/")]
 
 
 type ClassicEnv = Env[Any, jax.Array, jax.Array]
@@ -54,10 +54,10 @@ def test_registered_env_matches_spec(name):
 @pytest.mark.parametrize(
     ("name", "upright", "hanging"),
     [
-        ("classic/Pendulum-v0", [np.pi], [0.0]),
-        ("classic/DiscretePendulum-v0", [np.pi], [0.0]),
-        ("classic/CartPole-v0", [0.0, 0.0], [0.0, np.pi]),
-        ("classic/DiscreteCartPole-v0", [0.0, 0.0], [0.0, np.pi]),
+        ("mjnax/Pendulum-v0", [np.pi], [0.0]),
+        ("mjnax/DiscretePendulum-v0", [np.pi], [0.0]),
+        ("mjnax/CartPole-v0", [0.0, 0.0], [0.0, np.pi]),
+        ("mjnax/DiscreteCartPole-v0", [0.0, 0.0], [0.0, np.pi]),
     ],
 )
 def test_reward_is_vertical_alignment_after_step(name, upright, hanging):
@@ -83,8 +83,8 @@ def test_reset_noise_follows_key(name):
 @pytest.mark.parametrize(
     ("discrete", "continuous"),
     [
-        ("classic/DiscretePendulum-v0", "classic/Pendulum-v0"),
-        ("classic/DiscreteCartPole-v0", "classic/CartPole-v0"),
+        ("mjnax/DiscretePendulum-v0", "mjnax/Pendulum-v0"),
+        ("mjnax/DiscreteCartPole-v0", "mjnax/CartPole-v0"),
     ],
 )
 def test_one_hot_action_selects_evenly_spaced_control(discrete, continuous):
@@ -98,7 +98,7 @@ def test_one_hot_action_selects_evenly_spaced_control(discrete, continuous):
 
 
 def test_discrete_pendulum_observation_is_one_hot_grid_cell():
-    env = registry.make("classic/DiscretePendulum-v0")
+    env = registry.make("mjnax/DiscretePendulum-v0")
     assert box(env.spec.obs).shape == (31 * 11,)
     angle, vel = np.meshgrid(
         np.linspace(-np.pi, np.pi, 31, endpoint=False) + 1e-3,
@@ -112,14 +112,14 @@ def test_discrete_pendulum_observation_is_one_hot_grid_cell():
 
 
 def test_discrete_pendulum_wraps_angle():
-    env = registry.make("classic/DiscretePendulum-v0")
+    env = registry.make("mjnax/DiscretePendulum-v0")
     obs_a = env.obs(at_pose(env, [0.3], [0.0]))
     obs_b = env.obs(at_pose(env, [0.3 + 2 * np.pi], [0.0]))
     np.testing.assert_array_equal(obs_a, obs_b)
 
 
 def test_discrete_cartpole_observes_cart_velocity():
-    env = registry.make("classic/DiscreteCartPole-v0")
+    env = registry.make("mjnax/DiscreteCartPole-v0")
     assert box(env.spec.obs).shape == (7 * 11 * 11 * 11,)
     slow = env.obs(at_pose(env, [0.0, 0.0], [-2.0, 0.0]))
     fast = env.obs(at_pose(env, [0.0, 0.0], [2.0, 0.0]))

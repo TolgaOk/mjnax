@@ -333,17 +333,17 @@ def test_make_rejects_unknown_name():
 
 
 def test_make_overrides_recipe_fields_without_changing_default():
-    env = registry.make("classic/Pendulum-v0", frame_skip=2, backend=physics.Mujoco)
+    env = registry.make("mjnax/Pendulum-v0", frame_skip=2, backend=physics.Mujoco)
     assert np.isclose(env.spec.dt, 2 * env.physics.mj_model.opt.timestep)
     assert isinstance(env.physics, physics.Mujoco)
-    default = registry.make("classic/Pendulum-v0")
+    default = registry.make("mjnax/Pendulum-v0")
     assert np.isclose(default.spec.dt, 4 * default.physics.mj_model.opt.timestep)
     assert isinstance(default.physics, physics.Mjx)
 
 
 def test_make_rejects_unknown_override():
     with pytest.raises(TypeError):
-        registry.make("classic/Pendulum-v0", unknown=1)
+        registry.make("mjnax/Pendulum-v0", unknown=1)
 
 
 def test_render_returns_one_frame_per_position():

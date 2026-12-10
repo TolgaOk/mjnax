@@ -93,7 +93,7 @@ class Pendulum:
         reset_noise_scale: Half-width of the uniform reset perturbation.
     """
 
-    name: ClassVar[str] = "classic/Pendulum-v0"
+    name: ClassVar[str] = "mjnax/Pendulum-v0"
     backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
@@ -155,7 +155,7 @@ class DiscretePendulum:
         num_actions: Number of evenly spaced controls.
     """
 
-    name: ClassVar[str] = "classic/DiscretePendulum-v0"
+    name: ClassVar[str] = "mjnax/DiscretePendulum-v0"
     backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
@@ -221,7 +221,7 @@ class CartPole:
         reset_noise_scale: Half-width of the uniform reset perturbation.
     """
 
-    name: ClassVar[str] = "classic/CartPole-v0"
+    name: ClassVar[str] = "mjnax/CartPole-v0"
     backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
@@ -284,7 +284,7 @@ class DiscreteCartPole:
         num_actions: Number of evenly spaced controls.
     """
 
-    name: ClassVar[str] = "classic/DiscreteCartPole-v0"
+    name: ClassVar[str] = "mjnax/DiscreteCartPole-v0"
     backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
