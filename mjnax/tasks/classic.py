@@ -87,7 +87,7 @@ class Pendulum:
         """Vertical alignment of the pole after the step."""
         return _upright(next_data, self.pole)
 
-    def term(self, data: mjx.Data, /) -> jax.Array:
+    def term(self, data: mjx.Data, act: jax.Array, next_data: mjx.Data, /) -> jax.Array:
         """Never terminate."""
         return jnp.bool_(False)
 
@@ -138,7 +138,7 @@ class DiscretePendulum:
         """Vertical alignment of the pole after the step."""
         return _upright(next_data, self.pole)
 
-    def term(self, data: mjx.Data, /) -> jax.Array:
+    def term(self, data: mjx.Data, act: jax.Array, next_data: mjx.Data, /) -> jax.Array:
         """Never terminate."""
         return jnp.bool_(False)
 
@@ -184,7 +184,7 @@ class CartPole:
         """Vertical alignment of the pole after the step."""
         return _upright(next_data, self.pole)
 
-    def term(self, data: mjx.Data, /) -> jax.Array:
+    def term(self, data: mjx.Data, act: jax.Array, next_data: mjx.Data, /) -> jax.Array:
         """Never terminate."""
         return jnp.bool_(False)
 
@@ -240,7 +240,7 @@ class DiscreteCartPole:
         """Vertical alignment of the pole after the step."""
         return _upright(next_data, self.pole)
 
-    def term(self, data: mjx.Data, /) -> jax.Array:
+    def term(self, data: mjx.Data, act: jax.Array, next_data: mjx.Data, /) -> jax.Array:
         """Never terminate."""
         return jnp.bool_(False)
 
