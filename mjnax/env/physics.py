@@ -136,8 +136,9 @@ class Mjx:
 
     @functools.cached_property
     def model(self) -> mjx.Model:
-        """Device model."""
-        return mjx.put_model(self.mj_model, impl="jax")
+        """Device model, built eagerly even when first accessed inside a trace."""
+        with jax.ensure_compile_time_eval():
+            return mjx.put_model(self.mj_model, impl="jax")
 
     def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[mjx.Data]:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
@@ -185,16 +186,16 @@ class MjxWarp:
 
     @functools.cached_property
     def model(self) -> mjx.Model:
-        """Device model."""
-        with jax.enable_x64(False):
+        """Device model, built eagerly even when first accessed inside a trace."""
+        with jax.ensure_compile_time_eval(), jax.enable_x64(False):
             model = mjx.put_model(self.mj_model, impl="warp")
         opt = model.opt._impl.replace(run_rne_postconstraint=self.contact_forces)
         return model.replace(opt=model.opt.replace(_impl=opt))
 
     @functools.cached_property
     def _blank(self) -> mjx.Data:
-        """Data with allocated buffers at the reference pose."""
-        with jax.enable_x64(False):
+        """Data with allocated buffers at the reference pose, built eagerly."""
+        with jax.ensure_compile_time_eval(), jax.enable_x64(False):
             return mjx.make_data(
                 self.mj_model, impl="warp", naconmax=self.naconmax, njmax=self.njmax
             )
