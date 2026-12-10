@@ -31,13 +31,34 @@ step.nobs, step.rew, step.term, step.trun
 
 Environments never reset or truncate on their own; `spec.max_eps_len` gives the episode limit. Observation and action spaces in `spec` are pytrees of `Box` leaves.
 
-Every environment runs on MJX by default. The C MuJoCo backend steps the same task on the host for reference comparisons:
+Every method acts on one world; batch worlds with `jax.vmap`. To reset some worlds of a batch, merge states with `env.where` rather than `jax.tree.map`, since a backend may share buffers across worlds:
 
 ```python
+keys = jax.random.split(key, 64)
+step, state = jax.vmap(pendulum.step)(keys, jnp.zeros((64, 1)), state)
+obs, fresh = jax.vmap(pendulum.reset)(keys, state)
+state = jax.vmap(pendulum.where)(step.term, fresh, state)
+```
+
+Every environment accepts a physics backend; tasks are unchanged across backends.
+
+| Backend | Engine | Precision | Notes |
+|---|---|---|---|
+| `physics.Mjx` (default) | MJX, JAX implementation | float32 or float64 | Differentiable; any JAX device. |
+| `physics.MjxWarp` | MJX, Warp implementation | float32 | CUDA GPU or CPU; install with `uv sync --extra warp`. Contact buffers are allocated once. |
+| `physics.Mujoco` | C MuJoCo via `jax.pure_callback` | float64 or float32 output | Reference for parity checks; not differentiable; batched worlds run sequentially. |
+
+```python
+import functools
 from mjnax.env import physics
 
 reference = mjnax.env.make("classic/Pendulum-v0", backend=physics.Mujoco)
+warp = mjnax.env.make(
+    "classic/Pendulum-v0", backend=functools.partial(physics.MjxWarp, naconmax=4096)
+)
 ```
+
+`MjxWarp`'s `naconmax` bounds the contacts summed over every world of a batch; contacts beyond it are dropped with a printed warning.
 
 Render a trajectory of generalized positions:
 
@@ -46,6 +67,8 @@ from mjnax.render import render
 
 frames = render(pendulum.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T, H, W, 3)
 ```
+
+On machines without a display, set `MUJOCO_GL=egl`.
 
 ## Environments
 
@@ -56,7 +79,7 @@ frames = render(pendulum.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T,
 | `classic/CartPole-v0` | `(5,)` | `(1,)` in `[-1, 1]` |
 | `classic/DiscreteCartPole-v0` | one-hot `(9317,)` | one-hot `(3,)` |
 
-`mjnax.env.names()` lists the registered environments. The [design document](docs/wiki/Design.md) describes the components and the planned environment and dataset families.
+`mjnax.env.names()` lists the registered environments.
 
 ## Development
 

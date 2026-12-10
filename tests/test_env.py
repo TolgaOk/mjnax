@@ -10,13 +10,32 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from mujoco import _functions as functions
+from mujoco import _structs as structs
+from mujoco.mjx.warp import types as warp_types
 
 from mjnax.env import physics, registry
 from mjnax.env.env import Box, Env, Physics, Spec, check_space
 from mjnax.render import render
 
 ASSET = Path(__file__).parents[1] / "mjnax" / "assets" / "pendulum.xml"
-BACKENDS = [physics.MjxJax, physics.Mujoco]
+BACKENDS = [physics.Mjx, physics.MjxWarp, physics.Mujoco]
+CONTACT_XML = """
+<mujoco>
+  <option timestep="0.005"/>
+  <worldbody>
+    <geom type="plane" size="5 5 0.1"/>
+    <body pos="0 0 0.3">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" mass="1"/>
+    </body>
+    <body pos="0.5 0 0.3">
+      <freejoint/>
+      <geom type="sphere" size="0.1" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
+"""
 
 type Data = physics.Data[Any]
 type Named = dict[str, jax.Array]
@@ -77,7 +96,7 @@ class NamedTask:
         return jnp.bool_(False)
 
 
-def make_env(backend: Any = physics.MjxJax) -> Env[Data, jax.Array, jax.Array]:
+def make_env(backend: Any = physics.Mjx) -> Env[Data, jax.Array, jax.Array]:
     """Build the test environment on a backend."""
     mj_model = physics.load(ASSET)
     spec = Spec(
@@ -109,16 +128,129 @@ def test_backend_init_checks_shapes(backend):
 def test_mjx_matches_mujoco_in_float64():
     with jax.enable_x64(True):
         mj_model = physics.load(ASSET)
-        mjx_jax, mujoco = physics.MjxJax(mj_model), physics.Mujoco(mj_model)
+        mjx_backend, mujoco = physics.Mjx(mj_model), physics.Mujoco(mj_model)
         qpos, qvel, ctrl = jnp.array([0.3]), jnp.array([-0.5]), jnp.array([0.7])
-        data_a, data_b = mjx_jax.init(qpos, qvel), mujoco.init(qpos, qvel)
+        data_a, data_b = mjx_backend.init(qpos, qvel), mujoco.init(qpos, qvel)
         for _ in range(25):
-            data_a = mjx_jax.step(data_a, ctrl, 4)
+            data_a = mjx_backend.step(data_a, ctrl, 4)
             data_b = mujoco.step(data_b, ctrl, 4)
         for name in physics.STATE + physics.DERIVED:
             np.testing.assert_allclose(
                 getattr(data_a, name), getattr(data_b, name), atol=1e-10, err_msg=name
             )
+
+
+@pytest.mark.parametrize(
+    ("backend", "x64", "atol"), [(physics.Mjx, True, 1e-8), (physics.MjxWarp, False, 1e-4)]
+)
+def test_contact_forces_match_mujoco(backend, x64, atol):
+    with jax.enable_x64(x64):
+        mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+        phys = backend(mj_model, contact_forces=True)
+        reference = physics.Mujoco(mj_model, contact_forces=True)
+        qpos = np.tile(mj_model.qpos0, (3, 1))
+        qpos[:, 2] -= np.array([0.0, 0.1, 0.2])
+        qpos = qpos.astype(np.float32)
+
+        def rollout(phys: Physics[Data]) -> Data:
+            """Drop the bodies from three float32-representable heights for 40 steps."""
+            data = jax.vmap(phys.init)(jnp.asarray(qpos), jnp.zeros((3, mj_model.nv)))
+            return jax.vmap(lambda d: phys.step(d, jnp.zeros(0), 40))(data)
+
+        data, expected = jax.jit(rollout, static_argnums=0)(phys), rollout(reference)
+        assert float(jnp.abs(expected.cfrc_ext).max()) > 5.0
+        np.testing.assert_allclose(data.qpos, expected.qpos, atol=atol)
+        np.testing.assert_allclose(data.cfrc_ext, expected.cfrc_ext, atol=atol)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_backend_casts_inputs_to_its_precision(backend):
+    with jax.enable_x64(True):
+        phys = backend(physics.load(ASSET))
+        data = phys.init(jnp.zeros(1, jnp.float32), jnp.zeros(1, jnp.float32))
+        stepped = jax.jit(phys.step, static_argnums=2)(data, jnp.ones(1, jnp.float32), 2)
+        assert stepped.qpos.dtype == data.qpos.dtype
+
+
+def test_mujoco_keeps_float64_in_callbacks():
+    mj_model = physics.load(ASSET)
+    expected = []
+    for angle in (0.1, 0.3):
+        mj_data = structs.MjData(mj_model)
+        mj_data.qpos[:] = angle
+        mj_data.ctrl[:] = 0.7
+        functions.mj_step(mj_model, mj_data, 6)
+        expected.append(mj_data.qpos.copy())
+    with jax.enable_x64(True):
+        phys = physics.Mujoco(mj_model)
+        step = lambda d, _: (phys.step(d, jnp.array([0.7]), 2), None)  # noqa: E731
+        rollout = lambda q: jax.lax.scan(step, phys.init(q, jnp.zeros(1)), None, length=3)[0]  # noqa: E731
+        data = jax.vmap(rollout)(jnp.array([[0.1], [0.3]]))
+        assert data.qpos.dtype == jnp.float64
+        np.testing.assert_array_equal(data.qpos, np.array(expected))
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])
+def test_backend_builds_inside_jit(backend):
+    phys = backend(physics.load(ASSET))
+    qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
+    data = jax.jit(phys.init)(qpos, qvel)
+    data = jax.jit(phys.step, static_argnums=2)(data, jnp.zeros(phys.mj_model.nu), 2)
+    assert np.isfinite(np.asarray(data.qpos)).all()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_where_resets_some_worlds_of_a_batch(backend):
+    mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+    phys = backend(mj_model, contact_forces=True)
+    qpos = jnp.tile(jnp.asarray(mj_model.qpos0), (4, 1)).at[:, 2].add(-jnp.linspace(0, 0.2, 4))
+    init = jax.jit(jax.vmap(phys.init))
+    step = jax.jit(jax.vmap(lambda d: phys.step(d, jnp.zeros(0), 20)))
+    done = jnp.array([True, False, True, False])
+    fresh = init(qpos, jnp.zeros((4, mj_model.nv)))
+    running = step(fresh)
+    merged = step(jax.jit(jax.vmap(phys.where))(done, fresh, running))
+    expected = jax.tree.map(
+        lambda a, b: jnp.where(done.reshape((-1,) + (1,) * (a.ndim - 1)), a, b),
+        (running.qpos, running.cfrc_ext),
+        (step(running).qpos, step(running).cfrc_ext),
+    )
+    np.testing.assert_allclose(merged.qpos, expected[0], atol=1e-5)
+    np.testing.assert_allclose(merged.cfrc_ext, expected[1], atol=1e-3)
+
+
+def test_env_where_selects_reset_state():
+    env = make_env()
+    keys = jax.random.split(jax.random.key(0), 2)
+    reset_state = jax.vmap(env.init)(keys)
+    _, state = jax.vmap(env.step)(keys, jnp.ones((2, 1)), reset_state)
+    merged = jax.vmap(env.where)(jnp.array([True, False]), reset_state, state)
+    np.testing.assert_allclose(
+        env.obs(jax.tree.map(lambda x: x[0], merged)),
+        env.obs(jax.tree.map(lambda x: x[0], reset_state)),
+    )
+    np.testing.assert_allclose(
+        env.obs(jax.tree.map(lambda x: x[1], merged)), env.obs(jax.tree.map(lambda x: x[1], state))
+    )
+    with pytest.raises(AssertionError):
+        env.where(jnp.array([True]), reset_state, state)
+
+
+def test_warp_computes_in_float32_under_x64():
+    with jax.enable_x64(True):
+        phys = physics.MjxWarp(physics.load(ASSET))
+        data = phys.init(jnp.array([0.3]), jnp.array([-0.5]))
+        data = phys.step(data, jnp.array([0.7]), 4)
+        assert data.qpos.dtype == jnp.float32
+        assert np.isfinite(np.asarray(data.qpos)).all()
+
+
+def test_warp_allocates_requested_buffers():
+    phys = physics.MjxWarp(structs.MjModel.from_xml_string(CONTACT_XML), naconmax=7, njmax=11)
+    data = phys.init(jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv))
+    impl = data.native._impl
+    assert isinstance(impl, warp_types.DataWarp)
+    assert (impl.naconmax, impl.njmax) == (7, 11)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -169,7 +301,7 @@ def test_env_accepts_pytree_spaces():
         dt=float(mj_model.opt.timestep),
         max_eps_len=None,
     )
-    env = Env(spec=spec, physics=physics.MjxJax(mj_model), task=NamedTask())
+    env = Env(spec=spec, physics=physics.Mjx(mj_model), task=NamedTask())
     key = jax.random.key(0)
     step, _ = jax.jit(env.step)(key, {"torque": jnp.ones(1)}, env.init(key))
     check_space(step.nobs, spec.obs)
@@ -194,7 +326,7 @@ def test_make_overrides_recipe_fields_without_changing_default():
     assert isinstance(env.physics, physics.Mujoco)
     default = registry.make("classic/Pendulum-v0")
     assert np.isclose(default.spec.dt, 4 * default.physics.mj_model.opt.timestep)
-    assert isinstance(default.physics, physics.MjxJax)
+    assert isinstance(default.physics, physics.Mjx)
 
 
 def test_make_rejects_unknown_override():

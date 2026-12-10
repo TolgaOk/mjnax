@@ -27,3 +27,6 @@ dist/
 
 # MuJoCo runtime logs
 MUJOCO_LOG.TXT
+
+# Local design notes
+docs/wiki/Design.md
