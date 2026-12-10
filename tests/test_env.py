@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,8 @@ from mjnax.env.env import Box, Env, Physics, Spec, check_space
 from mjnax.render import render
 
 ASSET = Path(__file__).parents[1] / "mjnax" / "assets" / "pendulum.xml"
-BACKENDS = [physics.Mjx, physics.MjxWarp, physics.Mujoco]
+WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
+BACKENDS = [physics.Mjx, WARP, physics.Mujoco]
 CONTACT_XML = """
 <mujoco>
   <option timestep="0.005"/>
@@ -123,7 +125,8 @@ def test_backend_step_advances_time(backend):
 def test_backend_rejects_unimplemented_solver(backend):
     mj_model = physics.load(ASSET)
     mj_model.opt.solver = enums.mjtSolver.mjSOL_PGS
-    if enums.mjtSolver.mjSOL_PGS in backend.solvers:
+    cls = backend.func if isinstance(backend, functools.partial) else backend
+    if enums.mjtSolver.mjSOL_PGS in cls.solvers:
         backend(mj_model)
     else:
         with pytest.raises(ValueError, match="PGS solver"):
@@ -153,7 +156,7 @@ def test_mjx_matches_mujoco_in_float64():
 
 
 @pytest.mark.parametrize(
-    ("backend", "x64", "atol"), [(physics.Mjx, True, 1e-8), (physics.MjxWarp, False, 1e-4)]
+    ("backend", "x64", "atol"), [(physics.Mjx, True, 1e-8), (WARP, False, 1e-4)]
 )
 def test_contact_forces_match_mujoco(backend, x64, atol):
     with jax.enable_x64(x64):
@@ -202,7 +205,7 @@ def test_mujoco_keeps_float64_in_callbacks():
         np.testing.assert_array_equal(data.qpos, np.array(expected))
 
 
-@pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
 def test_backend_builds_inside_jit(backend):
     phys = backend(physics.load(ASSET))
     qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
@@ -250,7 +253,7 @@ def test_env_where_selects_reset_state():
 
 def test_warp_computes_in_float32_under_x64():
     with jax.enable_x64(True):
-        phys = physics.MjxWarp(physics.load(ASSET))
+        phys = WARP(physics.load(ASSET))
         data = phys.init(jnp.array([0.3]), jnp.array([-0.5]))
         data = phys.step(data, jnp.array([0.7]), 4)
         assert data.qpos.dtype == jnp.float32
@@ -263,6 +266,11 @@ def test_warp_allocates_requested_buffers():
     impl = data.native._impl
     assert isinstance(impl, warp_types.DataWarp)
     assert (impl.naconmax, impl.njmax) == (7, 11)
+
+
+def test_warp_requires_buffer_sizes():
+    with pytest.raises(TypeError, match="naconmax"):
+        physics.MjxWarp(physics.load(ASSET))  # ty: ignore[missing-argument]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
