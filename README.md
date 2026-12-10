@@ -1,5 +1,9 @@
 # MuJoCo Gymnax
 
+[![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org)
+[![JAX](https://img.shields.io/badge/jax-0.4.35-orange)](https://github.com/jax-ml/jax)
+[![Version](https://img.shields.io/github/v/tag/TolgaOk/mjnax?label=version)](https://github.com/TolgaOk/mjnax/tags)
+
 MuJoCo-based control environments compatible with [gymnax](https://github.com/RobertTLange/gymnax).
 
 ## How to use
