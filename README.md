@@ -70,7 +70,7 @@ Currently supported environments.
 
 ## Installation
 
-Recommended: Python 3.11+
+Requires Python 3.13+.
 
 Clone the repository and install dependencies via:
 
