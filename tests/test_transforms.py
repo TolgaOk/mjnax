@@ -44,7 +44,7 @@ FRAME_SKIP = 2
 BACKENDS = {
     "Mjx": (lambda m: physics.Mjx(m, contact_forces=True), False),
     "Mjx-x64": (lambda m: physics.Mjx(m, contact_forces=True), True),
-    "MjxWarp": (lambda m: physics.MjxWarp(m, contact_forces=True, naconmax=512), False),
+    "MjxWarp": (lambda m: physics.MjxWarp(m, contact_forces=True, naconmax=512, njmax=128), False),
     "Mujoco": (lambda m: physics.Mujoco(m, contact_forces=True), False),
     "Mujoco-x64": (lambda m: physics.Mujoco(m, contact_forces=True), True),
 }

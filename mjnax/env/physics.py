@@ -193,18 +193,18 @@ class MjxWarp:
 
     Warp computes in float32 regardless of ``jax_enable_x64``; positions,
     velocities, and controls are cast on entry. Contact and constraint buffers are
-    allocated once: ``naconmax`` bounds the contacts summed over all worlds of a
-    batch, and ``njmax`` bounds the constraints of each world. Contacts beyond
-    ``naconmax`` are dropped with a printed warning, so size it for the batch.
+    allocated once with sizes that have no defaults: ``naconmax`` bounds the contacts
+    summed over all worlds of a batch, and ``njmax`` bounds the constraints of each
+    world. Contacts beyond ``naconmax`` are dropped with a printed warning. Pass a
+    configured backend with ``functools.partial(MjxWarp, naconmax=..., njmax=...)``.
 
     Attributes:
         solvers: Constraint solvers this backend implements; other models are rejected.
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` in each step, as C MuJoCo's
             ``mj_rnePostConstraint`` does.
-        naconmax: Contact capacity across all worlds; MuJoCo Warp's default if
-            ``None``.
-        njmax: Constraint capacity per world; MuJoCo Warp's default if ``None``.
+        naconmax: Contact capacity across all worlds of a batch.
+        njmax: Constraint capacity per world.
 
     Public methods:
         init: Create data at a generalized position and velocity.
@@ -215,8 +215,9 @@ class MjxWarp:
     solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
     mj_model: structs.MjModel
     contact_forces: bool = False
-    naconmax: int | None = None
-    njmax: int | None = None
+    _: dataclasses.KW_ONLY  # (just learned this cool trick)
+    naconmax: int
+    njmax: int
 
     def __post_init__(self) -> None:
         """Validate that the model's solver is implemented."""

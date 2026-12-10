@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import inspect
 from typing import cast
 
@@ -96,9 +97,10 @@ def test_reset_distribution_matches_gymnasium(name):
 
 
 MJX_UNSUPPORTED = {"gymnasium/Ant-v5"}
+WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
 
 
-@pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
 @pytest.mark.parametrize("name", [name for name in NAMES if name not in MJX_UNSUPPORTED])
 def test_task_runs_on_mjx_backends(name, backend):
     solver = "newton" if RECIPES[name].solver == "pgs" else RECIPES[name].solver
@@ -116,7 +118,7 @@ def test_pgs_models_reject_mjx_backends():
         mjnax.env.make("gymnasium/Humanoid-v5", backend=physics.Mjx)
 
 
-@pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
 @pytest.mark.parametrize("name", sorted(MJX_UNSUPPORTED))
 def test_unsupported_tasks_reject_mjx_backends(name, backend):
     with pytest.raises(ValueError, match="does not support"):
