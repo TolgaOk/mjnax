@@ -10,13 +10,31 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from mujoco import _structs as structs
+from mujoco.mjx.warp import types as warp_types
 
 from mjnax.env import physics, registry
 from mjnax.env.env import Box, Env, Physics, Spec, check_space
 from mjnax.render import render
 
 ASSET = Path(__file__).parents[1] / "mjnax" / "assets" / "pendulum.xml"
-BACKENDS = [physics.Mjx, physics.Mujoco]
+BACKENDS = [physics.Mjx, physics.MjxWarp, physics.Mujoco]
+CONTACT_XML = """
+<mujoco>
+  <option timestep="0.005"/>
+  <worldbody>
+    <geom type="plane" size="5 5 0.1"/>
+    <body pos="0 0 0.3">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" mass="1"/>
+    </body>
+    <body pos="0.5 0 0.3">
+      <freejoint/>
+      <geom type="sphere" size="0.1" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
+"""
 
 type Data = physics.Data[Any]
 type Named = dict[str, jax.Array]
@@ -119,6 +137,45 @@ def test_mjx_matches_mujoco_in_float64():
             np.testing.assert_allclose(
                 getattr(data_a, name), getattr(data_b, name), atol=1e-10, err_msg=name
             )
+
+
+@pytest.mark.parametrize(
+    ("backend", "x64", "atol"), [(physics.Mjx, True, 1e-8), (physics.MjxWarp, False, 1e-3)]
+)
+def test_contact_forces_match_mujoco(backend, x64, atol):
+    with jax.enable_x64(x64):
+        mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+        phys = backend(mj_model, contact_forces=True)
+        reference = physics.Mujoco(mj_model, contact_forces=True)
+        qpos = np.tile(mj_model.qpos0, (3, 1))
+        qpos[:, 2] -= np.array([0.0, 0.1, 0.2])
+
+        def rollout(phys: Physics[Data]) -> Data:
+            """Drop the bodies from three heights for 40 steps."""
+            data = jax.vmap(phys.init)(jnp.asarray(qpos), jnp.zeros((3, mj_model.nv)))
+            return jax.vmap(lambda d: phys.step(d, jnp.zeros(0), 40))(data)
+
+        data, expected = jax.jit(rollout, static_argnums=0)(phys), rollout(reference)
+        assert float(jnp.abs(expected.cfrc_ext).max()) > 5.0
+        np.testing.assert_allclose(data.qpos, expected.qpos, atol=atol)
+        np.testing.assert_allclose(data.cfrc_ext, expected.cfrc_ext, atol=atol)
+
+
+def test_warp_computes_in_float32_under_x64():
+    with jax.enable_x64(True):
+        phys = physics.MjxWarp(physics.load(ASSET))
+        data = phys.init(jnp.array([0.3]), jnp.array([-0.5]))
+        data = phys.step(data, jnp.array([0.7]), 4)
+        assert data.qpos.dtype == jnp.float32
+        assert np.isfinite(np.asarray(data.qpos)).all()
+
+
+def test_warp_allocates_requested_buffers():
+    phys = physics.MjxWarp(structs.MjModel.from_xml_string(CONTACT_XML), naconmax=7, njmax=11)
+    data = phys.init(jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv))
+    impl = data.native._impl
+    assert isinstance(impl, warp_types.DataWarp)
+    assert (impl.naconmax, impl.njmax) == (7, 11)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

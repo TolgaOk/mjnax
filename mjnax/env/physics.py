@@ -5,6 +5,8 @@ that tasks read, together with a ``native`` payload that only the backend uses.
 
 - :class:`Mjx` steps MJX on its JAX implementation; differentiable and
   available on every accelerator.
+- :class:`MjxWarp` steps MJX on its Warp implementation in float32, on CUDA GPUs
+  or the CPU; requires the ``warp`` extra.
 - :class:`Mujoco` steps C MuJoCo on the host through ``jax.pure_callback``; it is
   the reference against which the other backends are compared.
 """
@@ -151,6 +153,66 @@ class Mjx:
         if self.contact_forces:
             native = mjx.rne_postconstraint(self.model, native)
         return _mjx_view(native)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class MjxWarp:
+    """Step MJX with its Warp implementation.
+
+    Warp computes in float32 regardless of ``jax_enable_x64``; positions,
+    velocities, and controls are cast on entry. Contact and constraint buffers are
+    allocated once: ``naconmax`` bounds the contacts summed over all worlds of a
+    batch, and ``njmax`` bounds the constraints of each world. Contacts beyond
+    ``naconmax`` are dropped with a printed warning, so size it for the batch.
+
+    Attributes:
+        mj_model: Host MuJoCo model.
+        contact_forces: Compute ``cfrc_ext`` in each step, as C MuJoCo's
+            ``mj_rnePostConstraint`` does.
+        naconmax: Contact capacity across all worlds; MuJoCo Warp's default if
+            ``None``.
+        njmax: Constraint capacity per world; MuJoCo Warp's default if ``None``.
+
+    Public methods:
+        init: Create data at a generalized position and velocity.
+        step: Advance a number of physics steps under constant control.
+    """
+
+    mj_model: structs.MjModel
+    contact_forces: bool = False
+    naconmax: int | None = None
+    njmax: int | None = None
+
+    @functools.cached_property
+    def model(self) -> mjx.Model:
+        """Device model."""
+        with jax.enable_x64(False):
+            model = mjx.put_model(self.mj_model, impl="warp")
+        opt = model.opt._impl.replace(run_rne_postconstraint=self.contact_forces)
+        return model.replace(opt=model.opt.replace(_impl=opt))
+
+    @functools.cached_property
+    def _blank(self) -> mjx.Data:
+        """Data with allocated buffers at the reference pose."""
+        with jax.enable_x64(False):
+            return mjx.make_data(
+                self.mj_model, impl="warp", naconmax=self.naconmax, njmax=self.njmax
+            )
+
+    def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[mjx.Data]:
+        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
+        chex.assert_shape(qpos, (self.mj_model.nq,))
+        chex.assert_shape(qvel, (self.mj_model.nv,))
+        native = self._blank.replace(
+            qpos=jnp.asarray(qpos, jnp.float32), qvel=jnp.asarray(qvel, jnp.float32)
+        )
+        return _mjx_view(mjx.forward(self.model, native))
+
+    def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:
+        """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
+        chex.assert_shape(ctrl, (self.mj_model.nu,))
+        ctrl = jnp.asarray(ctrl, jnp.float32)
+        return _mjx_view(_mjx_step(self.model, data.native, ctrl, nstep))
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
