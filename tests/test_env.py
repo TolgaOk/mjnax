@@ -128,3 +128,15 @@ def test_render_returns_one_frame_per_position():
     frames = render(phys.mj_model, qpos, height=32, width=48)
     assert frames.shape == (3, 32, 48, 3)
     assert frames.dtype == np.uint8
+
+
+def test_make_overrides_recipe_fields_without_changing_default():
+    env = registry.make("classic/Pendulum-v0", frame_skip=2)
+    assert np.isclose(env.spec.dt, 2 * env.physics.mj_model.opt.timestep)
+    default = registry.make("classic/Pendulum-v0")
+    assert np.isclose(default.spec.dt, 4 * default.physics.mj_model.opt.timestep)
+
+
+def test_make_rejects_unknown_override():
+    with pytest.raises(TypeError):
+        registry.make("classic/Pendulum-v0", unknown=1)

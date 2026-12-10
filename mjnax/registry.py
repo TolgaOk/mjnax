@@ -1,14 +1,24 @@
-"""Qualified names of the registered environments."""
+"""Registered environment recipes by qualified name."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+import dataclasses
+from typing import Any, ClassVar, Protocol
 
 from mjnax.env import Env
 from mjnax.tasks import classic
 
-_REGISTRY: dict[str, Callable[..., Env[Any]]] = {**classic.REGISTRY}
+
+class Recipe(Protocol):
+    """Frozen dataclass configuration that builds one environment."""
+
+    __dataclass_fields__: ClassVar[dict[str, Any]]
+    name: ClassVar[str]
+
+    def build(self) -> Env[Any]: ...
+
+
+_REGISTRY: dict[str, Recipe] = {recipe.name: recipe for recipe in classic.RECIPES}
 
 
 def names() -> list[str]:
@@ -16,12 +26,23 @@ def names() -> list[str]:
     return sorted(_REGISTRY)
 
 
-def make(name: str, **kwargs: Any) -> Env[Any]:
-    """Build a registered environment.
+def recipe(name: str) -> Recipe:
+    """Return the default recipe of a registered environment.
+
+    Raises:
+        ValueError: If ``name`` is not registered.
+    """
+    if name not in _REGISTRY:
+        raise ValueError(f"Unknown environment {name!r}; available: {names()}")
+    return _REGISTRY[name]
+
+
+def make(name: str, **overrides: Any) -> Env[Any]:
+    """Build a registered environment with recipe fields overridden.
 
     Args:
         name: Qualified name such as ``"classic/Pendulum-v0"``.
-        **kwargs: Options accepted by the environment's builder.
+        **overrides: Recipe fields to replace, such as ``reset_noise_scale``.
 
     Returns:
         The environment.
@@ -29,6 +50,4 @@ def make(name: str, **kwargs: Any) -> Env[Any]:
     Raises:
         ValueError: If ``name`` is not registered.
     """
-    if name not in _REGISTRY:
-        raise ValueError(f"Unknown environment {name!r}; available: {names()}")
-    return _REGISTRY[name](**kwargs)
+    return dataclasses.replace(recipe(name), **overrides).build()

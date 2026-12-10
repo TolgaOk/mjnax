@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from pathlib import Path
+from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -256,39 +257,119 @@ def _spec(name: str, phys: Physics, obs_dim: int, act_dim: int, low: float) -> S
     )
 
 
-def pendulum(impl: str = "jax", reset_noise_scale: float = 0.0) -> Env[mjx.Data]:
-    """Build ``classic/Pendulum-v0``."""
-    phys = physics.load(_ASSETS / "pendulum.xml", frame_skip=4, impl=impl)
-    task = Pendulum(pole=phys.mj_model.body("pole").id, reset_noise_scale=reset_noise_scale)
-    return Env(spec=_spec("classic/Pendulum-v0", phys, 3, 1, -1.0), physics=phys, task=task)
+@dataclasses.dataclass(frozen=True)
+class PendulumRecipe:
+    """Configuration of ``classic/Pendulum-v0``.
+
+    Attributes:
+        impl: MJX backend, ``"jax"`` or ``"warp"``.
+        frame_skip: Physics substeps per control step.
+        reset_noise_scale: Half-width of the uniform reset perturbation.
+    """
+
+    name: ClassVar[str] = "classic/Pendulum-v0"
+    impl: str = "jax"
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+
+    def build(self) -> Env[mjx.Data]:
+        """Build the environment."""
+        phys = physics.load(_ASSETS / "pendulum.xml", self.frame_skip, self.impl)
+        task = Pendulum(
+            pole=phys.mj_model.body("pole").id, reset_noise_scale=self.reset_noise_scale
+        )
+        return Env(spec=_spec(self.name, phys, 3, 1, -1.0), physics=phys, task=task)
 
 
-def discrete_pendulum(impl: str = "jax", reset_noise_scale: float = 0.0) -> Env[mjx.Data]:
-    """Build ``classic/DiscretePendulum-v0``."""
-    phys = physics.load(_ASSETS / "pendulum.xml", frame_skip=4, impl=impl)
-    task = DiscretePendulum(pole=phys.mj_model.body("pole").id, reset_noise_scale=reset_noise_scale)
-    spec = _spec("classic/DiscretePendulum-v0", phys, task.num_states, task.num_actions, 0.0)
-    return Env(spec=spec, physics=phys, task=task)
+@dataclasses.dataclass(frozen=True)
+class DiscretePendulumRecipe:
+    """Configuration of ``classic/DiscretePendulum-v0``.
+
+    Attributes:
+        impl: MJX backend, ``"jax"`` or ``"warp"``.
+        frame_skip: Physics substeps per control step.
+        reset_noise_scale: Half-width of the uniform reset perturbation.
+        pos_bins: Number of angle cells.
+        vel_bins: Number of angular velocity cells.
+        num_actions: Number of evenly spaced controls.
+    """
+
+    name: ClassVar[str] = "classic/DiscretePendulum-v0"
+    impl: str = "jax"
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+    pos_bins: int = 31
+    vel_bins: int = 11
+    num_actions: int = 3
+
+    def build(self) -> Env[mjx.Data]:
+        """Build the environment."""
+        phys = physics.load(_ASSETS / "pendulum.xml", self.frame_skip, self.impl)
+        task = DiscretePendulum(
+            pole=phys.mj_model.body("pole").id,
+            pos_bins=self.pos_bins,
+            vel_bins=self.vel_bins,
+            num_actions=self.num_actions,
+            reset_noise_scale=self.reset_noise_scale,
+        )
+        spec = _spec(self.name, phys, task.num_states, task.num_actions, 0.0)
+        return Env(spec=spec, physics=phys, task=task)
 
 
-def cartpole(impl: str = "jax", reset_noise_scale: float = 0.0) -> Env[mjx.Data]:
-    """Build ``classic/CartPole-v0``."""
-    phys = physics.load(_ASSETS / "cartpole.xml", frame_skip=4, impl=impl)
-    task = CartPole(pole=phys.mj_model.body("pole").id, reset_noise_scale=reset_noise_scale)
-    return Env(spec=_spec("classic/CartPole-v0", phys, 5, 1, -1.0), physics=phys, task=task)
+@dataclasses.dataclass(frozen=True)
+class CartPoleRecipe:
+    """Configuration of ``classic/CartPole-v0``.
+
+    Attributes:
+        impl: MJX backend, ``"jax"`` or ``"warp"``.
+        frame_skip: Physics substeps per control step.
+        reset_noise_scale: Half-width of the uniform reset perturbation.
+    """
+
+    name: ClassVar[str] = "classic/CartPole-v0"
+    impl: str = "jax"
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+
+    def build(self) -> Env[mjx.Data]:
+        """Build the environment."""
+        phys = physics.load(_ASSETS / "cartpole.xml", self.frame_skip, self.impl)
+        task = CartPole(
+            pole=phys.mj_model.body("pole").id, reset_noise_scale=self.reset_noise_scale
+        )
+        return Env(spec=_spec(self.name, phys, 5, 1, -1.0), physics=phys, task=task)
 
 
-def discrete_cartpole(impl: str = "jax", reset_noise_scale: float = 0.0) -> Env[mjx.Data]:
-    """Build ``classic/DiscreteCartPole-v0``."""
-    phys = physics.load(_ASSETS / "cartpole.xml", frame_skip=4, impl=impl)
-    task = DiscreteCartPole(pole=phys.mj_model.body("pole").id, reset_noise_scale=reset_noise_scale)
-    spec = _spec("classic/DiscreteCartPole-v0", phys, task.num_states, task.num_actions, 0.0)
-    return Env(spec=spec, physics=phys, task=task)
+@dataclasses.dataclass(frozen=True)
+class DiscreteCartPoleRecipe:
+    """Configuration of ``classic/DiscreteCartPole-v0``.
+
+    Attributes:
+        impl: MJX backend, ``"jax"`` or ``"warp"``.
+        frame_skip: Physics substeps per control step.
+        reset_noise_scale: Half-width of the uniform reset perturbation.
+        bins: Cells per observed quantity.
+        num_actions: Number of evenly spaced controls.
+    """
+
+    name: ClassVar[str] = "classic/DiscreteCartPole-v0"
+    impl: str = "jax"
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+    bins: tuple[int, int, int, int] = (7, 11, 11, 11)
+    num_actions: int = 3
+
+    def build(self) -> Env[mjx.Data]:
+        """Build the environment."""
+        phys = physics.load(_ASSETS / "cartpole.xml", self.frame_skip, self.impl)
+        task = DiscreteCartPole(
+            pole=phys.mj_model.body("pole").id,
+            bins=self.bins,
+            num_actions=self.num_actions,
+            reset_noise_scale=self.reset_noise_scale,
+        )
+        spec = _spec(self.name, phys, task.num_states, task.num_actions, 0.0)
+        return Env(spec=spec, physics=phys, task=task)
 
 
-REGISTRY = {
-    "classic/Pendulum-v0": pendulum,
-    "classic/DiscretePendulum-v0": discrete_pendulum,
-    "classic/CartPole-v0": cartpole,
-    "classic/DiscreteCartPole-v0": discrete_cartpole,
-}
+RECIPES = (PendulumRecipe(), DiscretePendulumRecipe(), CartPoleRecipe(), DiscreteCartPoleRecipe())
