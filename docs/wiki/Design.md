@@ -20,8 +20,9 @@ mjnax provides MuJoCo environments and offline datasets as JAX components. Every
 | `Physics` | Holds the host `MjModel` and the device `mjx.Model`; `init`, `step`, and `forward` MJX data. |
 | Task | Implements `reset`, `advance`, `obs`, `reward`, and `term` for one family of MDPs. |
 | `Env` | Composes `Physics` and a task. Its `State` holds the task data; its `Step` holds `nobs`, `rew`, `term`, and `trun`. |
-| `Spec` | Host metadata: observation and action shapes, action bounds, control timestep, and episode limit. |
-| `make` | Builds a registered environment from its qualified name. |
+| `Spec` | Host metadata: observation and action spaces as pytrees of `Box` leaves, control timestep, and episode limit. |
+| Recipe | Frozen dataclass of an environment's configuration whose `build()` returns the `Env`. |
+| `make` | Replaces fields of a registered recipe and builds it. |
 | `Dataset` | Transitions, episode starts, the paired environment name, score normalization, and provenance. |
 
 ## Reference rule
@@ -39,7 +40,7 @@ MuJoCo is pinned to 3.15.0, the latest release in which MJX and C MuJoCo contact
 
 | Prefix | Reference | Content |
 | --- | --- | --- |
-| `classic/` | mjnax | Pendulum and cart-pole tasks with continuous and discretized variants. |
+| `classic/` | none | Pendulum and cart-pole tasks with continuous and discretized variants. |
 | `gymnasium/` | Gymnasium MuJoCo v5 | The eleven v5 tasks. |
 | `dmc/` | dm_control | Control Suite domains. |
 | `urlb/` | URLB | Domains and tasks required by ExORL. |
