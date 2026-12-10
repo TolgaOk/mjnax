@@ -4,30 +4,31 @@ authors = [
     {name = "Tolga Ok", email = "tok@tudelft.nl"}
 ]
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 readme = "README.md"
 description = "MuJoCo-based control environments compatible with gymnax."
 license = {text = "MIT License"}
 dependencies = [
     "jax==0.4.35",
     "flax==0.9.0",
-    "mujoco-mjx==3.2.5",
+    "mujoco==3.2.7",
+    "mujoco-mjx==3.2.7",
     "gymnax==0.0.8",
     "chex==0.1.87",
     "mediapy==1.2.2",
+    "six>=1.17.0",
 ]
 
-[project.optional-dependencies]
-dev = [
-    "ruff>=0.8.0",
-]
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
 
-[tool.autopep8]
-max_line_length = 100
+[tool.uv.build-backend]
+module-root = ""
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py313"
 
 [tool.ruff.lint]
 select = [
