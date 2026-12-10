@@ -47,6 +47,10 @@ frames = render(env.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T, H, W
 | `classic/DiscretePendulum-v0` | one-hot `(341,)` | one-hot `(3,)` |
 | `classic/CartPole-v0` | `(5,)` | `(1,)` in `[-1, 1]` |
 | `classic/DiscreteCartPole-v0` | one-hot `(9317,)` | one-hot `(3,)` |
+| `gymnasium/{Ant,HalfCheetah,Hopper,Humanoid,HumanoidStandup}-v5` | as Gymnasium v5 | as Gymnasium v5 |
+| `gymnasium/{InvertedPendulum,InvertedDoublePendulum,Pusher,Reacher,Swimmer,Walker2d}-v5` | as Gymnasium v5 | as Gymnasium v5 |
+
+The `gymnasium/` tasks are implemented by [gymnasium-mjx](https://github.com/YannBerthelot/gymnasium-mjx) and match Gymnasium 1.4.0 in float64 after one step. Humanoid and HumanoidStandup use MJX's Newton solver instead of Gymnasium's PGS solver.
 
 `registry.names()` lists the registered environments. The [design document](docs/wiki/Design.md) describes the components and the planned environment and dataset families.
 

@@ -41,7 +41,7 @@ MuJoCo is pinned to 3.15.0, the latest release in which MJX and C MuJoCo contact
 | Prefix | Reference | Content |
 | --- | --- | --- |
 | `classic/` | none | Pendulum and cart-pole tasks with continuous and discretized variants. |
-| `gymnasium/` | Gymnasium MuJoCo v5 | The eleven v5 tasks. |
+| `gymnasium/` | Gymnasium 1.4.0 MuJoCo v5 | The eleven v5 tasks, implemented by `gymnasium-mjx` 0.3.0. |
 | `dmc/` | dm_control | Control Suite domains. |
 | `urlb/` | URLB | Domains and tasks required by ExORL. |
 | `ogbench/` | OGBench | Maze locomotion environments. |
@@ -59,3 +59,9 @@ MuJoCo is pinned to 3.15.0, the latest release in which MJX and C MuJoCo contact
 - **Parity:** one step from the same physics state reproduces the reference observation, reward, and termination in float64. Reset noise matches the reference distribution.
 - **Replay consistency:** replaying a dataset's actions from its recorded state reproduces its observations and rewards.
 - **Throughput:** steps per second per environment on CPU and GPU for each MJX backend.
+
+## Family notes
+
+### `gymnasium/`
+
+`gymnasium-mjx` uses Gymnasium's model files and translates its task code. One step from the same state matches Gymnasium 1.4.0 within `1e-8` in float64 for nine tasks. Humanoid and HumanoidStandup request the PGS solver, which MJX does not implement; with C MuJoCo also set to Newton they match within `1e-11`, and with PGS their observations differ by up to `1.2e-4` relative to the largest entry. Reset draws follow Gymnasium's distributions but not its random stream.
