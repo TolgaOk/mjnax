@@ -1,4 +1,4 @@
-"""Environments composed of MJX physics and a task."""
+"""Environments composed of a physics backend and a task."""
 
 from __future__ import annotations
 
@@ -10,15 +10,33 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chex import dataclass
+from mujoco import _structs as structs
 
-from mjnax.env.physics import Physics
+
+class Physics[Data](Protocol):
+    """Physics backend consumed by ``Env`` and tasks."""
+
+    @property
+    def mj_model(self) -> structs.MjModel: ...
+    def init(self, qpos: chex.Array, qvel: chex.Array, /) -> Data: ...
+    def step(self, data: Data, ctrl: chex.Array, nstep: int, /) -> Data: ...
+
+
+class Backend[Data](Protocol):
+    """Constructor of a physics backend for a host model."""
+
+    def __call__(
+        self, mj_model: structs.MjModel, /, *, contact_forces: bool = False
+    ) -> Physics[Data]: ...
 
 
 class Task[Data, Obs, Act](Protocol):
     """MDP semantics consumed by ``Env``."""
 
-    def reset(self, key: jax.Array, physics: Physics, /) -> Data: ...
-    def advance(self, key: jax.Array, act: Act, data: Data, physics: Physics, /) -> Data: ...
+    @property
+    def frame_skip(self) -> int: ...
+    def reset(self, key: jax.Array, physics: Physics[Data], /) -> Data: ...
+    def ctrl(self, act: Act, /) -> jax.Array: ...
     def obs(self, data: Data, /) -> Obs: ...
     def reward(self, data: Data, act: Act, next_data: Data, /) -> jax.Array: ...
     def term(self, data: Data, act: Act, next_data: Data, /) -> jax.Array: ...
@@ -74,28 +92,31 @@ def check_space(tree: chex.ArrayTree, space: Space) -> None:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Env[Data, Obs, Act]:
-    """Advance a task on MJX physics without automatic resets or time limits.
+    """Advance a task on a physics backend without automatic resets or time limits.
 
     Type parameters:
-        Data: Task data threaded through steps, such as ``mjx.Data``.
+        Data: Physics data threaded through steps.
         Obs: Observation pytree.
         Act: Action pytree.
 
     Required protocols::
 
+        physics.init(qpos, qvel) -> data
+        physics.step(data, control, nstep) -> data
+        task.frame_skip
         task.reset(key, physics) -> data
-        task.advance(key, action, data, physics) -> data
+        task.ctrl(action) -> control
         task.obs(data) -> observation
         task.reward(data, action, next_data) -> reward
         task.term(data, action, next_data) -> termination
 
     Attributes:
         spec: Observation and action spaces, timestep, and episode limit.
-        physics: MJX model and control discretization.
+        physics: Backend that advances the MuJoCo model.
         task: Observation, reward, termination, and reset semantics.
 
     Public dataclasses:
-        State: Task data of one world.
+        State: Physics data of one world.
         Step: One transition.
 
     Public methods:
@@ -106,7 +127,7 @@ class Env[Data, Obs, Act]:
     """
 
     spec: Spec
-    physics: Physics
+    physics: Physics[Data]
     task: Task[Data, Obs, Act]
 
     @dataclass
@@ -114,7 +135,7 @@ class Env[Data, Obs, Act]:
         """State of one world.
 
         Attributes:
-            data: Task data.
+            data: Physics data.
         """
 
         data: D
@@ -150,7 +171,7 @@ class Env[Data, Obs, Act]:
         """Advance one control step under an action matching ``spec.act``."""
         act = jax.tree.map(jnp.asarray, act)
         check_space(act, self.spec.act)
-        data = self.task.advance(key, act, state.data, self.physics)
+        data = self.physics.step(state.data, self.task.ctrl(act), self.task.frame_skip)
         step = self.Step(
             nobs=self.task.obs(data),
             rew=self.task.reward(state.data, act, data),

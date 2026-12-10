@@ -1,4 +1,4 @@
-"""Tests of the physics, environment, registry, and rendering components."""
+"""Tests of the physics backends, environment, registry, and rendering."""
 
 from __future__ import annotations
 
@@ -10,77 +10,105 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from mujoco import mjx
 
 from mjnax.env import physics, registry
-from mjnax.env.env import Box, Env, Spec, check_space
+from mjnax.env.env import Box, Env, Physics, Spec, check_space
 from mjnax.render import render
 
 ASSET = Path(__file__).parents[1] / "mjnax" / "assets" / "pendulum.xml"
+BACKENDS = [physics.MjxJax]
+
+type Data = physics.Data[Any]
+type Named = dict[str, jax.Array]
 
 
 @dataclasses.dataclass(frozen=True)
 class HoldTask:
     """Minimal task that applies the action as control and rewards the hinge angle."""
 
-    def reset(self, key: jax.Array, phys: physics.Physics, /) -> mjx.Data:
+    frame_skip: int = 2
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Start at the model's reference pose with a random velocity."""
         qvel = jax.random.uniform(key, (phys.mj_model.nv,))
         return phys.init(jnp.asarray(phys.mj_model.qpos0), qvel)
 
-    def advance(
-        self, key: jax.Array, act: jax.Array, data: mjx.Data, phys: physics.Physics, /
-    ) -> mjx.Data:
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
-        return phys.step(data, act)
+        return act
 
-    def obs(self, data: mjx.Data, /) -> jax.Array:
+    def obs(self, data: Data, /) -> jax.Array:
         """Observe the generalized position and velocity."""
         return jnp.concatenate([data.qpos, data.qvel])
 
-    def reward(self, data: mjx.Data, act: jax.Array, next_data: mjx.Data, /) -> jax.Array:
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Reward the change of the hinge angle."""
         return next_data.qpos[0] - data.qpos[0]
 
-    def term(self, data: mjx.Data, act: jax.Array, next_data: mjx.Data, /) -> jax.Array:
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Never terminate."""
         return jnp.bool_(False)
 
 
-def make_env(frame_skip: int = 2) -> Env[mjx.Data, jax.Array, jax.Array]:
-    """Build the test environment."""
-    phys = physics.load(ASSET, frame_skip=frame_skip)
+@dataclasses.dataclass(frozen=True)
+class NamedTask:
+    """Task with dictionary observations and actions."""
+
+    frame_skip: int = 1
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Start at the model's reference pose at rest."""
+        return phys.init(jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv))
+
+    def ctrl(self, act: Named, /) -> jax.Array:
+        """Apply the named torque as control."""
+        return act["torque"]
+
+    def obs(self, data: Data, /) -> Named:
+        """Observe named position and velocity."""
+        return {"qpos": data.qpos, "qvel": data.qvel}
+
+    def reward(self, data: Data, act: Named, next_data: Data, /) -> jax.Array:
+        """Penalize torque."""
+        return -jnp.sum(act["torque"] ** 2)
+
+    def term(self, data: Data, act: Named, next_data: Data, /) -> jax.Array:
+        """Never terminate."""
+        return jnp.bool_(False)
+
+
+def make_env(backend: Any = physics.MjxJax) -> Env[Data, jax.Array, jax.Array]:
+    """Build the test environment on a backend."""
+    mj_model = physics.load(ASSET)
     spec = Spec(
         name="test/Hold",
         obs=Box(shape=(2,)),
         act=Box(shape=(1,), low=-1.0, high=1.0),
-        dt=phys.dt,
+        dt=2 * float(mj_model.opt.timestep),
         max_eps_len=None,
     )
-    return Env(spec=spec, physics=phys, task=HoldTask())
+    return Env(spec=spec, physics=backend(mj_model), task=HoldTask())
 
 
-def test_physics_rejects_nonpositive_frame_skip():
-    with pytest.raises(ValueError, match="frame_skip"):
-        physics.load(ASSET, frame_skip=0)
-
-
-def test_physics_step_advances_one_control_step():
-    phys = physics.load(ASSET, frame_skip=3)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_backend_step_advances_time(backend):
+    phys = backend(physics.load(ASSET))
     data = phys.init(jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv))
-    data = jax.jit(phys.step)(data, jnp.zeros(phys.mj_model.nu))
-    assert np.isclose(float(data.time), phys.dt)
-    assert np.isclose(phys.dt, 3 * phys.mj_model.opt.timestep)
+    data = jax.jit(phys.step, static_argnums=2)(data, jnp.zeros(phys.mj_model.nu), 3)
+    assert np.isclose(float(data.time), 3 * phys.mj_model.opt.timestep)
+    assert data.xmat.shape == (phys.mj_model.nbody, 3, 3)
 
 
-def test_physics_init_checks_shapes():
-    phys = physics.load(ASSET)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_backend_init_checks_shapes(backend):
+    phys = backend(physics.load(ASSET))
     with pytest.raises(AssertionError):
         phys.init(jnp.zeros(phys.mj_model.nq + 1), jnp.zeros(phys.mj_model.nv))
 
 
-def test_env_step_returns_transition_matching_spec():
-    env = make_env()
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_env_step_returns_transition_matching_spec(backend):
+    env = make_env(backend)
     key = jax.random.key(0)
     obs, state = env.reset(key, env.init(key))
     step, state = jax.jit(env.step)(key, jnp.ones(1), state)
@@ -107,8 +135,9 @@ def test_env_reset_depends_on_key():
     np.testing.assert_allclose(obs_a, obs_c)
 
 
-def test_env_vectorizes_over_worlds():
-    env = make_env()
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_env_vectorizes_over_worlds(backend):
+    env = make_env(backend)
     keys = jax.random.split(jax.random.key(0), 4)
     state = jax.vmap(env.init)(keys)
     step, state = jax.jit(jax.vmap(env.step))(keys, jnp.zeros((4, 1)), state)
@@ -116,71 +145,16 @@ def test_env_vectorizes_over_worlds():
     assert step.rew.shape == (4,)
 
 
-def test_make_rejects_unknown_name():
-    with pytest.raises(ValueError, match="Unknown environment"):
-        registry.make("unknown/Env-v0")
-
-
-def test_render_returns_one_frame_per_position():
-    phys = physics.load(ASSET)
-    qpos = np.linspace(0.0, np.pi, 3)[:, None]
-    frames = render(phys.mj_model, qpos, height=32, width=48)
-    assert frames.shape == (3, 32, 48, 3)
-    assert frames.dtype == np.uint8
-
-
-def test_make_overrides_recipe_fields_without_changing_default():
-    env = registry.make("classic/Pendulum-v0", frame_skip=2)
-    assert np.isclose(env.spec.dt, 2 * env.physics.mj_model.opt.timestep)
-    default = registry.make("classic/Pendulum-v0")
-    assert np.isclose(default.spec.dt, 4 * default.physics.mj_model.opt.timestep)
-
-
-def test_make_rejects_unknown_override():
-    with pytest.raises(TypeError):
-        registry.make("classic/Pendulum-v0", unknown=1)
-
-
-type Named = dict[str, jax.Array]
-
-
-@dataclasses.dataclass(frozen=True)
-class NamedTask:
-    """Task with dictionary observations and actions."""
-
-    def reset(self, key: jax.Array, phys: physics.Physics, /) -> mjx.Data:
-        """Start at the model's reference pose at rest."""
-        return phys.init(jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv))
-
-    def advance(
-        self, key: jax.Array, act: Named, data: mjx.Data, phys: physics.Physics, /
-    ) -> mjx.Data:
-        """Apply the named torque as control."""
-        return phys.step(data, act["torque"])
-
-    def obs(self, data: mjx.Data, /) -> Named:
-        """Observe named position and velocity."""
-        return {"qpos": data.qpos, "qvel": data.qvel}
-
-    def reward(self, data: mjx.Data, act: Named, next_data: mjx.Data, /) -> jax.Array:
-        """Penalize torque."""
-        return -jnp.sum(act["torque"] ** 2)
-
-    def term(self, data: mjx.Data, act: Named, next_data: mjx.Data, /) -> jax.Array:
-        """Never terminate."""
-        return jnp.bool_(False)
-
-
 def test_env_accepts_pytree_spaces():
-    phys = physics.load(ASSET)
+    mj_model = physics.load(ASSET)
     spec = Spec(
         name="test/Named",
         obs={"qpos": Box(shape=(1,)), "qvel": Box(shape=(1,))},
         act={"torque": Box(shape=(1,), low=-1.0, high=1.0)},
-        dt=phys.dt,
+        dt=float(mj_model.opt.timestep),
         max_eps_len=None,
     )
-    env = Env(spec=spec, physics=phys, task=NamedTask())
+    env = Env(spec=spec, physics=physics.MjxJax(mj_model), task=NamedTask())
     key = jax.random.key(0)
     step, _ = jax.jit(env.step)(key, {"torque": jnp.ones(1)}, env.init(key))
     check_space(step.nobs, spec.obs)
@@ -192,3 +166,28 @@ def test_env_accepts_pytree_spaces():
 def test_box_rejects_bounds_that_do_not_broadcast():
     with pytest.raises(ValueError):
         Box(shape=(2,), low=np.zeros(3))
+
+
+def test_make_rejects_unknown_name():
+    with pytest.raises(ValueError, match="Unknown environment"):
+        registry.make("unknown/Env-v0")
+
+
+def test_make_overrides_recipe_fields_without_changing_default():
+    env = registry.make("classic/Pendulum-v0", frame_skip=2)
+    assert np.isclose(env.spec.dt, 2 * env.physics.mj_model.opt.timestep)
+    default = registry.make("classic/Pendulum-v0")
+    assert np.isclose(default.spec.dt, 4 * default.physics.mj_model.opt.timestep)
+    assert isinstance(default.physics, physics.MjxJax)
+
+
+def test_make_rejects_unknown_override():
+    with pytest.raises(TypeError):
+        registry.make("classic/Pendulum-v0", unknown=1)
+
+
+def test_render_returns_one_frame_per_position():
+    qpos = np.linspace(0.0, np.pi, 3)[:, None]
+    frames = render(physics.load(ASSET), qpos, height=32, width=48)
+    assert frames.shape == (3, 32, 48, 3)
+    assert frames.dtype == np.uint8
