@@ -6,17 +6,13 @@ authors = [
 version = "0.2.0"
 requires-python = ">=3.13"
 readme = "README.md"
-description = "MuJoCo-based control environments compatible with gymnax."
+description = "MuJoCo environments and offline datasets as JAX components."
 license = {text = "MIT License"}
 dependencies = [
-    "jax==0.4.35",
-    "flax==0.9.0",
-    "mujoco==3.2.7",
-    "mujoco-mjx==3.2.7",
-    "gymnax==0.0.8",
-    "chex==0.1.87",
-    "mediapy==1.2.2",
-    "six>=1.17.0",
+    "chex==0.1.92",
+    "jax==0.12.1",
+    "mujoco==3.15.0",
+    "mujoco-mjx==3.15.0",
 ]
 
 [build-system]
