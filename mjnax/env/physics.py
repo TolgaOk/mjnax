@@ -17,13 +17,14 @@ import dataclasses
 import functools
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
 from chex import dataclass
+from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 from mujoco import mjx
@@ -103,6 +104,21 @@ def load(path: str | Path) -> structs.MjModel:
     return structs.MjModel.from_xml_path(str(path))
 
 
+MJX_SOLVERS = frozenset({enums.mjtSolver.mjSOL_CG, enums.mjtSolver.mjSOL_NEWTON})
+
+
+def _check_solver(mj_model: structs.MjModel, backend: Any) -> None:
+    """Raise if ``backend`` does not implement the solver requested by ``mj_model``."""
+    solver = enums.mjtSolver(mj_model.opt.solver)
+    if solver not in backend.solvers:
+        supported = ", ".join(sorted(s.name.removeprefix("mjSOL_") for s in backend.solvers))
+        raise ValueError(
+            f"{type(backend).__name__} does not implement the "
+            f"{solver.name.removeprefix('mjSOL_')} solver requested by the model; "
+            f"it implements {supported}."
+        )
+
+
 def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) -> mjx.Data:
     """Hold ``ctrl`` for ``nstep`` MJX steps."""
     native = native.replace(ctrl=jnp.asarray(ctrl, native.ctrl.dtype))
@@ -123,6 +139,7 @@ class Mjx:
     """Step MJX with its JAX implementation.
 
     Attributes:
+        solvers: Constraint solvers this backend implements; other models are rejected.
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` after each step, as C MuJoCo's
             ``mj_rnePostConstraint`` does.
@@ -133,8 +150,13 @@ class Mjx:
         where: Select between fresh and running data of one world.
     """
 
+    solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
     mj_model: structs.MjModel
     contact_forces: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate that the model's solver is implemented."""
+        _check_solver(self.mj_model, self)
 
     @functools.cached_property
     def model(self) -> mjx.Model:
@@ -176,6 +198,7 @@ class MjxWarp:
     ``naconmax`` are dropped with a printed warning, so size it for the batch.
 
     Attributes:
+        solvers: Constraint solvers this backend implements; other models are rejected.
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` in each step, as C MuJoCo's
             ``mj_rnePostConstraint`` does.
@@ -189,10 +212,15 @@ class MjxWarp:
         where: Select between fresh and running data of one world.
     """
 
+    solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
     mj_model: structs.MjModel
     contact_forces: bool = False
     naconmax: int | None = None
     njmax: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate that the model's solver is implemented."""
+        _check_solver(self.mj_model, self)
 
     @functools.cached_property
     def model(self) -> mjx.Model:
@@ -267,6 +295,7 @@ class Mujoco:
     and batched worlds are stepped sequentially.
 
     Attributes:
+        solvers: Constraint solvers this backend implements; all of C MuJoCo's.
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` after each step with
             ``mj_rnePostConstraint``.
@@ -277,6 +306,7 @@ class Mujoco:
         where: Select between fresh and running data of one world.
     """
 
+    solvers: ClassVar[frozenset[enums.mjtSolver]] = frozenset(enums.mjtSolver.__members__.values())
     mj_model: structs.MjModel
     contact_forces: bool = False
 
