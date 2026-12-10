@@ -20,23 +20,31 @@ uv sync
 ```python
 import jax
 import jax.numpy as jnp
-from mjnax import env
+import mjnax.env
 
-env = env.make("classic/Pendulum-v0", reset_noise_scale=0.1)
+pendulum = mjnax.env.make("classic/Pendulum-v0", reset_noise_scale=0.1)
 key = jax.random.key(0)
-obs, state = env.reset(key, env.init(key))
-step, state = jax.jit(env.step)(key, jnp.zeros(1), state)
+obs, state = pendulum.reset(key, pendulum.init(key))
+step, state = jax.jit(pendulum.step)(key, jnp.zeros(1), state)
 step.nobs, step.rew, step.term, step.trun
 ```
 
-Environments never reset or truncate on their own; `env.spec.max_eps_len` gives the episode limit. Observation and action spaces in `env.spec` are pytrees of `Box` leaves.
+Environments never reset or truncate on their own; `spec.max_eps_len` gives the episode limit. Observation and action spaces in `spec` are pytrees of `Box` leaves.
+
+Every environment runs on MJX by default. The C MuJoCo backend steps the same task on the host for reference comparisons:
+
+```python
+from mjnax.env import physics
+
+reference = mjnax.env.make("classic/Pendulum-v0", backend=physics.Mujoco)
+```
 
 Render a trajectory of generalized positions:
 
 ```python
 from mjnax.render import render
 
-frames = render(env.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T, H, W, 3)
+frames = render(pendulum.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T, H, W, 3)
 ```
 
 ## Environments
