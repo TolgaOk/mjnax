@@ -6,7 +6,7 @@ import dataclasses
 from typing import Any, ClassVar, Protocol
 
 from mjnax.env import Env
-from mjnax.tasks import classic
+from mjnax.tasks import classic, gymnasium
 
 
 class Recipe(Protocol):
@@ -18,7 +18,9 @@ class Recipe(Protocol):
     def build(self) -> Env[Any, Any, Any]: ...
 
 
-_REGISTRY: dict[str, Recipe] = {recipe.name: recipe for recipe in classic.RECIPES}
+_REGISTRY: dict[str, Recipe] = {
+    recipe.name: recipe for recipe in (*classic.RECIPES, *gymnasium.RECIPES)
+}
 
 
 def names() -> list[str]:

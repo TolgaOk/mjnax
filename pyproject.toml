@@ -10,6 +10,7 @@ description = "MuJoCo environments and offline datasets as JAX components."
 license = {text = "MIT License"}
 dependencies = [
     "chex==0.1.92",
+    "gymnasium-mjx==0.3.0",
     "jax==0.12.1",
     "mujoco==3.15.0",
     "mujoco-mjx==3.15.0",
@@ -19,11 +20,15 @@ dependencies = [
 requires = ["uv_build>=0.12,<0.13"]
 build-backend = "uv_build"
 
+[tool.uv]
+default-groups = ["dev", "reference"]
+
 [tool.uv.build-backend]
 module-root = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning:gymnasium_mjx"]
 
 [tool.ty.src]
 exclude = ["dev", "scripts"]
@@ -57,4 +62,7 @@ dev = [
     "pytest==9.0.1",
     "ruff==0.17.6",
     "ty==0.0.58",
+]
+reference = [
+    "gymnasium[mujoco]==1.4.0",
 ]
