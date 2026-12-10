@@ -49,9 +49,17 @@ def _build(
     backend: Backend[Data],
     contact_forces: bool,
     max_eps_len: int,
+    unsupported: tuple[type, ...] = (),
+    reason: str = "",
 ) -> GymnasiumEnv:
-    """Compose a backend and a task, deriving the observation shape from the task."""
+    """Compose a backend and a task, deriving the observation shape from the task.
+
+    Raises:
+        ValueError: If the backend is one of ``unsupported``.
+    """
     phys = backend(mj_model, contact_forces=contact_forces)
+    if isinstance(phys, unsupported):
+        raise ValueError(f"{name} does not support the {type(phys).__name__} backend: {reason}")
     obs = jax.eval_shape(
         lambda: task.obs(phys.init(jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv)))
     )
@@ -940,6 +948,10 @@ class SwimmerRecipe:
 class AntRecipe:
     """Configuration of ``gymnasium/Ant-v5``; fields follow ``AntEnv``.
 
+    Only the ``Mujoco`` backend is supported: both MJX implementations resolve the
+    capsule-plane contacts inside the geom margin differently from C MuJoCo, which
+    changes velocities after a single step.
+
     Attributes:
         backend: Physics backend constructor.
         solver: Constraint solver.
@@ -958,7 +970,7 @@ class AntRecipe:
     """
 
     name: ClassVar[str] = "gymnasium/Ant-v5"
-    backend: Backend[Data] = physics.Mjx
+    backend: Backend[Data] = physics.Mujoco
     solver: Solver = "newton"
     frame_skip: int = 5
     forward_reward_weight: float = 1.0
@@ -991,7 +1003,16 @@ class AntRecipe:
             exclude_current_positions_from_observation=self.exclude_current_positions_from_observation,
             include_cfrc_ext_in_observation=self.include_cfrc_ext_in_observation,
         )
-        return _build(self.name, mj_model, task, self.backend, True, 1000)
+        return _build(
+            self.name,
+            mj_model,
+            task,
+            self.backend,
+            True,
+            1000,
+            unsupported=(physics.Mjx, physics.MjxWarp),
+            reason="MJX capsule-plane contacts differ from C MuJoCo within the geom margin",
+        )
 
 
 @dataclasses.dataclass(frozen=True)

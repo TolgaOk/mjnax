@@ -95,8 +95,11 @@ def test_reset_distribution_matches_gymnasium(name):
     np.testing.assert_allclose(ours.std(axis=0), theirs.std(axis=0), rtol=0.2, atol=1e-7)
 
 
+MJX_UNSUPPORTED = {"gymnasium/Ant-v5"}
+
+
 @pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", [name for name in NAMES if name not in MJX_UNSUPPORTED])
 def test_task_runs_on_mjx_backends(name, backend):
     solver = "newton" if RECIPES[name].solver == "pgs" else RECIPES[name].solver
     env = mjnax.env.make(name, backend=backend, solver=solver)
@@ -111,3 +114,10 @@ def test_task_runs_on_mjx_backends(name, backend):
 def test_pgs_models_reject_mjx_backends():
     with pytest.raises(ValueError, match="PGS solver"):
         mjnax.env.make("gymnasium/Humanoid-v5", backend=physics.Mjx)
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])
+@pytest.mark.parametrize("name", sorted(MJX_UNSUPPORTED))
+def test_unsupported_tasks_reject_mjx_backends(name, backend):
+    with pytest.raises(ValueError, match="does not support"):
+        mjnax.env.make(name, backend=backend)
