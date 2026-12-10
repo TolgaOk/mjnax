@@ -140,7 +140,7 @@ def test_mjx_matches_mujoco_in_float64():
 
 
 @pytest.mark.parametrize(
-    ("backend", "x64", "atol"), [(physics.Mjx, True, 1e-8), (physics.MjxWarp, False, 1e-3)]
+    ("backend", "x64", "atol"), [(physics.Mjx, True, 1e-8), (physics.MjxWarp, False, 1e-4)]
 )
 def test_contact_forces_match_mujoco(backend, x64, atol):
     with jax.enable_x64(x64):
@@ -149,9 +149,10 @@ def test_contact_forces_match_mujoco(backend, x64, atol):
         reference = physics.Mujoco(mj_model, contact_forces=True)
         qpos = np.tile(mj_model.qpos0, (3, 1))
         qpos[:, 2] -= np.array([0.0, 0.1, 0.2])
+        qpos = qpos.astype(np.float32)
 
         def rollout(phys: Physics[Data]) -> Data:
-            """Drop the bodies from three heights for 40 steps."""
+            """Drop the bodies from three float32-representable heights for 40 steps."""
             data = jax.vmap(phys.init)(jnp.asarray(qpos), jnp.zeros((3, mj_model.nv)))
             return jax.vmap(lambda d: phys.step(d, jnp.zeros(0), 40))(data)
 
