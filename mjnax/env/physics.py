@@ -104,7 +104,7 @@ def load(path: str | Path) -> structs.MjModel:
 
 def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) -> mjx.Data:
     """Hold ``ctrl`` for ``nstep`` MJX steps."""
-    native = native.replace(ctrl=ctrl)
+    native = native.replace(ctrl=jnp.asarray(ctrl, native.ctrl.dtype))
     return jax.lax.fori_loop(0, nstep, lambda _, d: mjx.step(model, d), native)
 
 
@@ -145,7 +145,10 @@ class Mjx:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
-        native = mjx.make_data(self.model, impl="jax").replace(qpos=qpos, qvel=qvel)
+        native = mjx.make_data(self.model, impl="jax")
+        native = native.replace(
+            qpos=jnp.asarray(qpos, native.qpos.dtype), qvel=jnp.asarray(qvel, native.qvel.dtype)
+        )
         return _mjx_view(mjx.forward(self.model, native))
 
     def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:

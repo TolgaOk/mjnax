@@ -161,6 +161,15 @@ def test_contact_forces_match_mujoco(backend, x64, atol):
         np.testing.assert_allclose(data.cfrc_ext, expected.cfrc_ext, atol=atol)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_backend_casts_inputs_to_its_precision(backend):
+    with jax.enable_x64(True):
+        phys = backend(physics.load(ASSET))
+        data = phys.init(jnp.zeros(1, jnp.float32), jnp.zeros(1, jnp.float32))
+        stepped = jax.jit(phys.step, static_argnums=2)(data, jnp.ones(1, jnp.float32), 2)
+        assert stepped.qpos.dtype == data.qpos.dtype
+
+
 @pytest.mark.parametrize("backend", [physics.Mjx, physics.MjxWarp])
 def test_backend_builds_inside_jit(backend):
     phys = backend(physics.load(ASSET))
