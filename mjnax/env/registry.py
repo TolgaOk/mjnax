@@ -1,0 +1,53 @@
+"""Registered environment recipes by qualified name."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any, ClassVar, Protocol
+
+from mjnax.env import classic
+from mjnax.env.env import Env
+
+
+class Recipe(Protocol):
+    """Frozen dataclass configuration that builds one environment."""
+
+    __dataclass_fields__: ClassVar[dict[str, Any]]
+    name: ClassVar[str]
+
+    def build(self) -> Env[Any, Any, Any]: ...
+
+
+_REGISTRY: dict[str, Recipe] = {recipe.name: recipe for recipe in classic.RECIPES}
+
+
+def names() -> list[str]:
+    """Return the sorted names of the registered environments."""
+    return sorted(_REGISTRY)
+
+
+def recipe(name: str) -> Recipe:
+    """Return the default recipe of a registered environment.
+
+    Raises:
+        ValueError: If ``name`` is not registered.
+    """
+    if name not in _REGISTRY:
+        raise ValueError(f"Unknown environment {name!r}; available: {names()}")
+    return _REGISTRY[name]
+
+
+def make(name: str, **overrides: Any) -> Env[Any, Any, Any]:
+    """Build a registered environment with recipe fields overridden.
+
+    Args:
+        name: Qualified name such as ``"classic/Pendulum-v0"``.
+        **overrides: Recipe fields to replace, such as ``reset_noise_scale``.
+
+    Returns:
+        The environment.
+
+    Raises:
+        ValueError: If ``name`` is not registered.
+    """
+    return dataclasses.replace(recipe(name), **overrides).build()

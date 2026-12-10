@@ -24,3 +24,6 @@ dist/
 .env.*
 .DS_Store
 .vscode/
+
+# MuJoCo runtime logs
+MUJOCO_LOG.TXT

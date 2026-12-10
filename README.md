@@ -1,91 +1,67 @@
-# MuJoCo Gymnax
+# mjnax
 
 [![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org)
-[![JAX](https://img.shields.io/badge/jax-0.4.35-orange)](https://github.com/jax-ml/jax)
+[![JAX](https://img.shields.io/badge/jax-0.12.1-orange)](https://github.com/jax-ml/jax)
+[![MuJoCo](https://img.shields.io/badge/mujoco-3.15.0-green)](https://github.com/google-deepmind/mujoco)
 [![Version](https://img.shields.io/github/v/tag/TolgaOk/mjnax?label=version)](https://github.com/TolgaOk/mjnax/tags)
 
-MuJoCo-based control environments compatible with [gymnax](https://github.com/RobertTLange/gymnax).
+MuJoCo environments and offline datasets as JAX components. Environments run on [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html) inside `jit`, `vmap`, and `scan`.
 
-## How to use
-
-**Interactively render a scene**
+## Installation
 
 ```bash
-python -m mujoco.viewer --mjcf=./mjnax/assets/cartpole.xml
+git clone https://github.com/TolgaOk/mjnax.git
+cd mjnax
+uv sync
 ```
 
-**Passive rendering**
+## Quickstart
 
-This is only possible on Linux and macOS (with mjpython). See the [MuJoCo documentation](https://mujoco.readthedocs.io/en/stable/python.html) for details.
-
-
-**Video rendering**
-
-Make a video of a recorded episode.
-
-```Python
-import os
+```python
 import jax
-import jax.random as jrd
 import jax.numpy as jnp
-import mediapy as media
+import mjnax.env
 
-from mjnax.pendulum import Pendulum
-from mjnax.render import render_images
+pendulum = mjnax.env.make("classic/Pendulum-v0", reset_noise_scale=0.1)
+key = jax.random.key(0)
+obs, state = pendulum.reset(key, pendulum.init(key))
+step, state = jax.jit(pendulum.step)(key, jnp.zeros(1), state)
+step.nobs, step.rew, step.term, step.trun
+```
 
+Environments never reset or truncate on their own; `spec.max_eps_len` gives the episode limit. Observation and action spaces in `spec` are pytrees of `Box` leaves.
 
-env = Pendulum()
-params = env.default_params
+Every environment runs on MJX by default. The C MuJoCo backend steps the same task on the host for reference comparisons:
 
-# Run an episode with random control actions
-key, reset_key = jrd.split(jrd.PRNGKey(42), 2)
-obs, state = env.reset(key, params)
-states = [state]
-for _ in range(100):
-    key, step_key, act_key = jrd.split(key, 3)
-    act = jrd.uniform(act_key, 1, minval=-1, maxval=1)
-    next_obs, state, *_ = env.step(step_key, state, act, params)
-    states.append(state)
-state_seq = jax.tree_map(lambda *s: jnp.concatenate(s), *states)
+```python
+from mjnax.env import physics
 
-# Render images and make a video
-images = render_images(env, state_seq)
-os.makedirs("./videos", exist_ok=True)
-delta_step = params.opt.timestep.item()
-media.write_video("./videos/pendulum.mp4", images, fps=int(1 / delta_step), qp=1, codec="h264")
+reference = mjnax.env.make("classic/Pendulum-v0", backend=physics.Mujoco)
+```
+
+Render a trajectory of generalized positions:
+
+```python
+from mjnax.render import render
+
+frames = render(pendulum.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T, H, W, 3)
 ```
 
 ## Environments
 
-Currently supported environments.
+| Name | Observation | Action |
+| --- | --- | --- |
+| `classic/Pendulum-v0` | `(3,)` | `(1,)` in `[-1, 1]` |
+| `classic/DiscretePendulum-v0` | one-hot `(341,)` | one-hot `(3,)` |
+| `classic/CartPole-v0` | `(5,)` | `(1,)` in `[-1, 1]` |
+| `classic/DiscreteCartPole-v0` | one-hot `(9317,)` | one-hot `(3,)` |
 
-|Name                |Observation Space |Action Space      |
-|:------------------:|:----------------:|:----------------:|
-|  Pendulum          |Continuous [3]    |Continuous [1]    |
-|  DiscretePendulum  |Discrete [121]    |Discrete [3]      |
-|  CartPole          |Continuous [5]    |Continuous [1]    |
-|  DiscreteCartPole  |Discrete [2401]   |Discrete [3]      |
-|  Swimmer           |:x:               |:x:               |
-|  Pusher            |:x:               |:x:               |
-|  Reacher           |:x:               |:x:               |
+`mjnax.env.names()` lists the registered environments. The [design document](docs/wiki/Design.md) describes the components and the planned environment and dataset families.
 
-## Benchmarks
-
-:warning: Ongoing ...
-
-## Installation
-
-Requires Python 3.13+.
-
-Clone the repository and install dependencies via:
+## Development
 
 ```bash
-# Using uv (recommended)
-uv sync
-
-# Add new dependencies
-uv add <package-name>
-
-# Add dev dependencies
-uv add --dev <package-name>
+uv run pytest
+uv run ruff check . && uv run ruff format .
+uv run ty check
 ```
