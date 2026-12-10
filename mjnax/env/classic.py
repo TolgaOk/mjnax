@@ -9,6 +9,7 @@ a uniform grid over the wrapped angles, scaled velocities, and cart position.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 from pathlib import Path
 from typing import Any, ClassVar
@@ -26,6 +27,23 @@ _ASSETS = Path(__file__).parents[1] / "assets"
 
 type Data = physics.Data[Any]
 type ClassicEnv = Env[Data, jax.Array, jax.Array]
+
+
+def _spec(name: str, mj_model: structs.MjModel, frame_skip: int, obs: Box, act: Box) -> Spec:
+    """Spec of an infinite-horizon classic task."""
+    dt = float(mj_model.opt.timestep) * frame_skip
+    return Spec(name=name, obs=obs, act=act, dt=dt, max_eps_len=None)
+
+
+def _ctrl_box(mj_model: structs.MjModel) -> Box:
+    """Action space of the motor control range."""
+    ctrlrange = mj_model.actuator_ctrlrange
+    return Box(shape=(mj_model.nu,), low=ctrlrange[:, 0].copy(), high=ctrlrange[:, 1].copy())
+
+
+def _one_hot_box(size: int) -> Box:
+    """Space of one-hot vectors of ``size``."""
+    return Box(shape=(size,), low=0.0, high=1.0)
 
 
 def _upright(data: Data, body: int) -> jax.Array:
@@ -70,14 +88,33 @@ class Pendulum:
     by ``pi``. Reward: vertical alignment of the pole after the step.
 
     Attributes:
-        pole: Body index of the pole.
+        backend: Physics backend constructor.
         frame_skip: Physics steps per control step.
         reset_noise_scale: Half-width of the uniform reset perturbation.
     """
 
-    pole: int
-    frame_skip: int
-    reset_noise_scale: float
+    name: ClassVar[str] = "mjnax/Pendulum-v0"
+    backend: Backend[Data] = physics.Mjx
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """The task model."""
+        return physics.load(_ASSETS / "pendulum.xml")
+
+    @property
+    def pole(self) -> int:
+        """Body index of the pole."""
+        return self.mj_model.body("pole").id
+
+    def build(self) -> ClassicEnv:
+        """Compose the task with its backend."""
+        obs = Box(
+            shape=(3,), low=np.array([-1.0, -1.0, -np.inf]), high=np.array([1.0, 1.0, np.inf])
+        )
+        spec = _spec(self.name, self.mj_model, self.frame_skip, obs, _ctrl_box(self.mj_model))
+        return Env(spec=spec, physics=self.backend(self.mj_model), task=self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Start near the reference pose."""
@@ -110,7 +147,7 @@ class DiscretePendulum:
     weights over ``num_actions`` controls evenly spaced in ``[-1, 1]``.
 
     Attributes:
-        pole: Body index of the pole.
+        backend: Physics backend constructor.
         frame_skip: Physics steps per control step.
         reset_noise_scale: Half-width of the uniform reset perturbation.
         pos_bins: Number of angle cells.
@@ -118,12 +155,29 @@ class DiscretePendulum:
         num_actions: Number of evenly spaced controls.
     """
 
-    pole: int
-    frame_skip: int
-    reset_noise_scale: float
-    pos_bins: int
-    vel_bins: int
-    num_actions: int
+    name: ClassVar[str] = "mjnax/DiscretePendulum-v0"
+    backend: Backend[Data] = physics.Mjx
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+    pos_bins: int = 31
+    vel_bins: int = 11
+    num_actions: int = 3
+
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """The task model."""
+        return physics.load(_ASSETS / "pendulum.xml")
+
+    @property
+    def pole(self) -> int:
+        """Body index of the pole."""
+        return self.mj_model.body("pole").id
+
+    def build(self) -> ClassicEnv:
+        """Compose the task with its backend."""
+        obs, act = _one_hot_box(self.num_states), _one_hot_box(self.num_actions)
+        spec = _spec(self.name, self.mj_model, self.frame_skip, obs, act)
+        return Env(spec=spec, physics=self.backend(self.mj_model), task=self)
 
     @property
     def num_states(self) -> int:
@@ -162,14 +216,32 @@ class CartPole:
     of the pole after the step.
 
     Attributes:
-        pole: Body index of the pole.
+        backend: Physics backend constructor.
         frame_skip: Physics steps per control step.
         reset_noise_scale: Half-width of the uniform reset perturbation.
     """
 
-    pole: int
-    frame_skip: int
-    reset_noise_scale: float
+    name: ClassVar[str] = "mjnax/CartPole-v0"
+    backend: Backend[Data] = physics.Mjx
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """The task model."""
+        return physics.load(_ASSETS / "cartpole.xml")
+
+    @property
+    def pole(self) -> int:
+        """Body index of the pole."""
+        return self.mj_model.body("pole").id
+
+    def build(self) -> ClassicEnv:
+        """Compose the task with its backend."""
+        bound = np.array([1.0, 1.0, 1.0, np.inf, np.inf])
+        obs = Box(shape=(5,), low=-bound, high=bound)
+        spec = _spec(self.name, self.mj_model, self.frame_skip, obs, _ctrl_box(self.mj_model))
+        return Env(spec=spec, physics=self.backend(self.mj_model), task=self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Start near the reference pose."""
@@ -205,18 +277,35 @@ class DiscreteCartPole:
     weights over ``num_actions`` controls evenly spaced in ``[-1, 1]``.
 
     Attributes:
-        pole: Body index of the pole.
+        backend: Physics backend constructor.
         frame_skip: Physics steps per control step.
         reset_noise_scale: Half-width of the uniform reset perturbation.
         bins: Cells per observed quantity, in the order above.
         num_actions: Number of evenly spaced controls.
     """
 
-    pole: int
-    frame_skip: int
-    reset_noise_scale: float
-    bins: tuple[int, int, int, int]
-    num_actions: int
+    name: ClassVar[str] = "mjnax/DiscreteCartPole-v0"
+    backend: Backend[Data] = physics.Mjx
+    frame_skip: int = 4
+    reset_noise_scale: float = 0.0
+    bins: tuple[int, int, int, int] = (7, 11, 11, 11)
+    num_actions: int = 3
+
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """The task model."""
+        return physics.load(_ASSETS / "cartpole.xml")
+
+    @property
+    def pole(self) -> int:
+        """Body index of the pole."""
+        return self.mj_model.body("pole").id
+
+    def build(self) -> ClassicEnv:
+        """Compose the task with its backend."""
+        obs, act = _one_hot_box(self.num_states), _one_hot_box(self.num_actions)
+        spec = _spec(self.name, self.mj_model, self.frame_skip, obs, act)
+        return Env(spec=spec, physics=self.backend(self.mj_model), task=self)
 
     @property
     def num_states(self) -> int:
@@ -252,151 +341,4 @@ class DiscreteCartPole:
         return jnp.bool_(False)
 
 
-def _spec(name: str, mj_model: structs.MjModel, frame_skip: int, obs: Box, act: Box) -> Spec:
-    """Spec of an infinite-horizon classic task."""
-    dt = float(mj_model.opt.timestep) * frame_skip
-    return Spec(name=name, obs=obs, act=act, dt=dt, max_eps_len=None)
-
-
-def _ctrl_box(mj_model: structs.MjModel) -> Box:
-    """Action space of the motor control range."""
-    ctrlrange = mj_model.actuator_ctrlrange
-    return Box(shape=(mj_model.nu,), low=ctrlrange[:, 0].copy(), high=ctrlrange[:, 1].copy())
-
-
-def _one_hot_box(size: int) -> Box:
-    """Space of one-hot vectors of ``size``."""
-    return Box(shape=(size,), low=0.0, high=1.0)
-
-
-@dataclasses.dataclass(frozen=True)
-class PendulumRecipe:
-    """Configuration of ``classic/Pendulum-v0``.
-
-    Attributes:
-        backend: Physics backend constructor.
-        frame_skip: Physics steps per control step.
-        reset_noise_scale: Half-width of the uniform reset perturbation.
-    """
-
-    name: ClassVar[str] = "classic/Pendulum-v0"
-    backend: Backend[Data] = physics.Mjx
-    frame_skip: int = 4
-    reset_noise_scale: float = 0.0
-
-    def build(self) -> ClassicEnv:
-        """Build the environment."""
-        mj_model = physics.load(_ASSETS / "pendulum.xml")
-        task = Pendulum(
-            pole=mj_model.body("pole").id,
-            frame_skip=self.frame_skip,
-            reset_noise_scale=self.reset_noise_scale,
-        )
-        obs = Box(
-            shape=(3,), low=np.array([-1.0, -1.0, -np.inf]), high=np.array([1.0, 1.0, np.inf])
-        )
-        spec = _spec(self.name, mj_model, self.frame_skip, obs, _ctrl_box(mj_model))
-        return Env(spec=spec, physics=self.backend(mj_model), task=task)
-
-
-@dataclasses.dataclass(frozen=True)
-class DiscretePendulumRecipe:
-    """Configuration of ``classic/DiscretePendulum-v0``.
-
-    Attributes:
-        backend: Physics backend constructor.
-        frame_skip: Physics steps per control step.
-        reset_noise_scale: Half-width of the uniform reset perturbation.
-        pos_bins: Number of angle cells.
-        vel_bins: Number of angular velocity cells.
-        num_actions: Number of evenly spaced controls.
-    """
-
-    name: ClassVar[str] = "classic/DiscretePendulum-v0"
-    backend: Backend[Data] = physics.Mjx
-    frame_skip: int = 4
-    reset_noise_scale: float = 0.0
-    pos_bins: int = 31
-    vel_bins: int = 11
-    num_actions: int = 3
-
-    def build(self) -> ClassicEnv:
-        """Build the environment."""
-        mj_model = physics.load(_ASSETS / "pendulum.xml")
-        task = DiscretePendulum(
-            pole=mj_model.body("pole").id,
-            frame_skip=self.frame_skip,
-            reset_noise_scale=self.reset_noise_scale,
-            pos_bins=self.pos_bins,
-            vel_bins=self.vel_bins,
-            num_actions=self.num_actions,
-        )
-        obs, act = _one_hot_box(task.num_states), _one_hot_box(task.num_actions)
-        spec = _spec(self.name, mj_model, self.frame_skip, obs, act)
-        return Env(spec=spec, physics=self.backend(mj_model), task=task)
-
-
-@dataclasses.dataclass(frozen=True)
-class CartPoleRecipe:
-    """Configuration of ``classic/CartPole-v0``.
-
-    Attributes:
-        backend: Physics backend constructor.
-        frame_skip: Physics steps per control step.
-        reset_noise_scale: Half-width of the uniform reset perturbation.
-    """
-
-    name: ClassVar[str] = "classic/CartPole-v0"
-    backend: Backend[Data] = physics.Mjx
-    frame_skip: int = 4
-    reset_noise_scale: float = 0.0
-
-    def build(self) -> ClassicEnv:
-        """Build the environment."""
-        mj_model = physics.load(_ASSETS / "cartpole.xml")
-        task = CartPole(
-            pole=mj_model.body("pole").id,
-            frame_skip=self.frame_skip,
-            reset_noise_scale=self.reset_noise_scale,
-        )
-        bound = np.array([1.0, 1.0, 1.0, np.inf, np.inf])
-        obs = Box(shape=(5,), low=-bound, high=bound)
-        spec = _spec(self.name, mj_model, self.frame_skip, obs, _ctrl_box(mj_model))
-        return Env(spec=spec, physics=self.backend(mj_model), task=task)
-
-
-@dataclasses.dataclass(frozen=True)
-class DiscreteCartPoleRecipe:
-    """Configuration of ``classic/DiscreteCartPole-v0``.
-
-    Attributes:
-        backend: Physics backend constructor.
-        frame_skip: Physics steps per control step.
-        reset_noise_scale: Half-width of the uniform reset perturbation.
-        bins: Cells per observed quantity.
-        num_actions: Number of evenly spaced controls.
-    """
-
-    name: ClassVar[str] = "classic/DiscreteCartPole-v0"
-    backend: Backend[Data] = physics.Mjx
-    frame_skip: int = 4
-    reset_noise_scale: float = 0.0
-    bins: tuple[int, int, int, int] = (7, 11, 11, 11)
-    num_actions: int = 3
-
-    def build(self) -> ClassicEnv:
-        """Build the environment."""
-        mj_model = physics.load(_ASSETS / "cartpole.xml")
-        task = DiscreteCartPole(
-            pole=mj_model.body("pole").id,
-            frame_skip=self.frame_skip,
-            reset_noise_scale=self.reset_noise_scale,
-            bins=self.bins,
-            num_actions=self.num_actions,
-        )
-        obs, act = _one_hot_box(task.num_states), _one_hot_box(task.num_actions)
-        spec = _spec(self.name, mj_model, self.frame_skip, obs, act)
-        return Env(spec=spec, physics=self.backend(mj_model), task=task)
-
-
-RECIPES = (PendulumRecipe(), DiscretePendulumRecipe(), CartPoleRecipe(), DiscreteCartPoleRecipe())
+RECIPES = (Pendulum(), DiscretePendulum(), CartPole(), DiscreteCartPole())

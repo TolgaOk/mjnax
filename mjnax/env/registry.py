@@ -43,7 +43,7 @@ def make(name: str, **overrides: Any) -> Env[Any, Any, Any]:
     """Build a registered environment with recipe fields overridden.
 
     Args:
-        name: Qualified name such as ``"classic/Pendulum-v0"``.
+        name: Qualified name such as ``"mjnax/Pendulum-v0"``.
         **overrides: Recipe fields to replace, such as ``reset_noise_scale``.
 
     Returns:
