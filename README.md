@@ -31,6 +31,15 @@ step.nobs, step.rew, step.term, step.trun
 
 Environments never reset or truncate on their own; `spec.max_eps_len` gives the episode limit. Observation and action spaces in `spec` are pytrees of `Box` leaves.
 
+Every method acts on one world; batch worlds with `jax.vmap`. To reset some worlds of a batch, merge states with `env.where` rather than `jax.tree.map`, since a backend may share buffers across worlds:
+
+```python
+keys = jax.random.split(key, 64)
+step, state = jax.vmap(pendulum.step)(keys, jnp.zeros((64, 1)), state)
+obs, fresh = jax.vmap(pendulum.reset)(keys, state)
+state = jax.vmap(pendulum.where)(step.term, fresh, state)
+```
+
 Every environment accepts a physics backend; tasks are unchanged across backends.
 
 | Backend | Engine | Precision | Notes |
@@ -58,6 +67,8 @@ from mjnax.render import render
 
 frames = render(pendulum.physics.mj_model, qpos)  # qpos: (T, nq) -> frames: (T, H, W, 3)
 ```
+
+On machines without a display, set `MUJOCO_GL=egl`.
 
 ## Environments
 
