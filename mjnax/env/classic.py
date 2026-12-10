@@ -280,7 +280,7 @@ class PendulumRecipe:
     """
 
     name: ClassVar[str] = "classic/Pendulum-v0"
-    backend: Backend[Data] = physics.MjxJax
+    backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
 
@@ -313,7 +313,7 @@ class DiscretePendulumRecipe:
     """
 
     name: ClassVar[str] = "classic/DiscretePendulum-v0"
-    backend: Backend[Data] = physics.MjxJax
+    backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
     pos_bins: int = 31
@@ -347,7 +347,7 @@ class CartPoleRecipe:
     """
 
     name: ClassVar[str] = "classic/CartPole-v0"
-    backend: Backend[Data] = physics.MjxJax
+    backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
 
@@ -378,7 +378,7 @@ class DiscreteCartPoleRecipe:
     """
 
     name: ClassVar[str] = "classic/DiscreteCartPole-v0"
-    backend: Backend[Data] = physics.MjxJax
+    backend: Backend[Data] = physics.Mjx
     frame_skip: int = 4
     reset_noise_scale: float = 0.0
     bins: tuple[int, int, int, int] = (7, 11, 11, 11)

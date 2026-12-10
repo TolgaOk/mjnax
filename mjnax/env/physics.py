@@ -3,7 +3,7 @@
 Every backend returns :class:`Data`, a backend-independent view of the quantities
 that tasks read, together with a ``native`` payload that only the backend uses.
 
-- :class:`MjxJax` steps MJX on its JAX implementation; differentiable and
+- :class:`Mjx` steps MJX on its JAX implementation; differentiable and
   available on every accelerator.
 - :class:`Mujoco` steps C MuJoCo on the host through ``jax.pure_callback``; it is
   the reference against which the other backends are compared.
@@ -101,7 +101,7 @@ def load(path: str | Path) -> structs.MjModel:
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
-class MjxJax:
+class Mjx:
     """Step MJX with its JAX implementation.
 
     Attributes:

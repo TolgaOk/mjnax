@@ -17,7 +17,7 @@ mjnax provides MuJoCo environments and offline datasets as JAX components. Every
 
 | Component | Role |
 | --- | --- |
-| Physics backend | `init(qpos, qvel)` and `step(data, ctrl, nstep)` on a host `MjModel`. `MjxJax` runs MJX's JAX implementation; `Mujoco` runs C MuJoCo through `jax.pure_callback` as the reference. |
+| Physics backend | `init(qpos, qvel)` and `step(data, ctrl, nstep)` on a host `MjModel`. `Mjx` runs MJX's JAX implementation; `Mujoco` runs C MuJoCo through `jax.pure_callback` as the reference. |
 | `physics.Data` | Backend-independent view of positions, velocities, frames, inertias, forces, and sensors, with a backend payload. |
 | Task | Declares `frame_skip` and implements `reset`, `ctrl`, `obs`, `reward`, and `term` for one family of MDPs. |
 | `Env` | Composes a backend and a task. Its `State` holds the physics data; its `Step` holds `nobs`, `rew`, `term`, and `trun`. |
