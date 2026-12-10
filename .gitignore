@@ -1,7 +1,26 @@
-*.pyc
-*.egg-info
-*.DS_Store
-*./mypy_cache
-.vscode
-videos
+# Untracked experiments and scratch
+runs/
+dev/
+videos/
 *.ipynb
+
+# Local agent configuration
+AGENTS.md
+.claude/
+
+# Python and tooling
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+build/
+dist/
+
+# Environment and OS
+.env
+.env.*
+.DS_Store
+.vscode/
