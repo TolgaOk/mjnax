@@ -42,7 +42,7 @@ class HoldTask:
         """Reward the change of the hinge angle."""
         return next_data.qpos[0] - data.qpos[0]
 
-    def term(self, data: mjx.Data, /) -> jax.Array:
+    def term(self, data: mjx.Data, act: jax.Array, next_data: mjx.Data, /) -> jax.Array:
         """Never terminate."""
         return jnp.bool_(False)
 
@@ -166,7 +166,7 @@ class NamedTask:
         """Penalize torque."""
         return -jnp.sum(act["torque"] ** 2)
 
-    def term(self, data: mjx.Data, /) -> jax.Array:
+    def term(self, data: mjx.Data, act: Named, next_data: mjx.Data, /) -> jax.Array:
         """Never terminate."""
         return jnp.bool_(False)
 

@@ -21,7 +21,7 @@ class Task[Data, Obs, Act](Protocol):
     def advance(self, key: jax.Array, act: Act, data: Data, physics: Physics, /) -> Data: ...
     def obs(self, data: Data, /) -> Obs: ...
     def reward(self, data: Data, act: Act, next_data: Data, /) -> jax.Array: ...
-    def term(self, data: Data, /) -> jax.Array: ...
+    def term(self, data: Data, act: Act, next_data: Data, /) -> jax.Array: ...
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -87,7 +87,7 @@ class Env[Data, Obs, Act]:
         task.advance(key, action, data, physics) -> data
         task.obs(data) -> observation
         task.reward(data, action, next_data) -> reward
-        task.term(data) -> termination
+        task.term(data, action, next_data) -> termination
 
     Attributes:
         spec: Observation and action spaces, timestep, and episode limit.
@@ -154,7 +154,7 @@ class Env[Data, Obs, Act]:
         step = self.Step(
             nobs=self.task.obs(data),
             rew=self.task.reward(state.data, act, data),
-            term=jnp.asarray(self.task.term(data), dtype=jnp.bool_),
+            term=jnp.asarray(self.task.term(state.data, act, data), dtype=jnp.bool_),
             trun=jnp.bool_(False),
         )
         return step, dataclasses.replace(state, data=data)
