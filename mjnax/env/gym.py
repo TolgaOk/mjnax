@@ -357,8 +357,10 @@ class Ant:
     Observation ``(111,)``: positions without ``x`` and ``y``, velocities, and the
     clipped external forces of all 14 bodies. mujoco-py 2.1 never computed external
     forces, so they and the contact cost are zero, as in the D4RL datasets. Reward:
-    forward velocity of the torso plus one minus half the squared action. Terminates
-    when the state is not finite or the height leaves ``[0.2, 1]``.
+    forward velocity of the torso plus one minus half the squared action, where the
+    torso position is ``xpos``, which a step leaves one physics step behind ``qpos``,
+    as in gym. Terminates when the state is not finite or the height leaves
+    ``[0.2, 1]``.
 
     Attributes:
         backend: Physics backend constructor.
