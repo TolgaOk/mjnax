@@ -17,6 +17,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+engines = [
+    "mjnax-engines==0.1.0",
+]
 warp = [
     "warp-lang==1.17.0",
 ]
@@ -62,6 +65,7 @@ line-ending = "auto"
 
 [dependency-groups]
 dev = [
+    "mjnax-engines==0.1.0",
     "pytest==9.0.1",
     "ruff==0.17.6",
     "ty==0.0.58",

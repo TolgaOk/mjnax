@@ -22,7 +22,7 @@ from mjnax.env.env import Box
 RECIPES = {recipe.name: recipe for recipe in tasks.RECIPES}
 NAMES = list(RECIPES)
 STEPS = 100
-NON_GYMNASIUM_FIELDS = {"backend", "solver"}
+NON_GYMNASIUM_FIELDS = {"backend", "engine", "solver"}
 
 
 def reference(name: str) -> MujocoEnv:

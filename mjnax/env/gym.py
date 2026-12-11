@@ -15,6 +15,10 @@ to floating-point rounding:
 - The margin of a contact is the larger of the two geom margins, as before MuJoCo
   3.5.0, by halving the geom margins, which are equal within each model.
 
+With ``engine="2.1.0"``, the tasks step MuJoCo 2.1.0 itself on gym 0.23.1's original
+models instead, which reproduces mujoco-py bit for bit; the converted models still
+provide the constants the tasks read.
+
 The datasets carry two limits of their own: Hopper and Walker2d record velocities
 clipped to ``[-10, 10]`` like their observations, so states with a clipped velocity
 cannot be restored exactly, and positions are rounded to float32.
@@ -37,9 +41,12 @@ from mujoco import _specs as specs
 from mujoco import _structs as structs
 
 from mjnax.env import physics
+from mjnax.env.engine import Engine
 from mjnax.env.env import Backend, Box, Env, Physics, Spec, Task
 
 _ASSETS = Path(__file__).parents[1] / "assets" / "gym"
+#: MuJoCo releases the tasks can step, with the models they compile.
+ENGINES = {"2.1.0": _ASSETS / "original"}
 
 type Data = physics.Data[Any]
 type GymEnv = Env[Data, jax.Array, jax.Array]
@@ -154,6 +161,20 @@ def load(xml: str) -> structs.MjModel:
     return spec.compile()
 
 
+def _physics(task: Any) -> Physics[Data]:
+    """Physics of a v2 task from its backend and engine settings.
+
+    Raises:
+        ValueError: If the engine is not one the tasks can step.
+    """
+    if task.engine is not None and task.engine not in ENGINES:
+        raise ValueError(
+            f"{task.name} runs on MuJoCo engines {', '.join(ENGINES)}, not {task.engine}"
+        )
+    engine = None if task.engine is None else Engine(task.engine, ENGINES[task.engine] / task.xml)
+    return physics.create(task.backend, task.mj_model, engine=engine)
+
+
 def _env(name: str, task: Task[Data, jax.Array, jax.Array], phys: Physics[Data]) -> GymEnv:
     """Compose a task with its physics, with gym's limit of 1000 steps per episode."""
     mj_model = phys.mj_model
@@ -206,22 +227,27 @@ class Hopper:
     two reaches 100 in magnitude, the height falls to 0.7, or the angle reaches 0.2.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: MuJoCo release to step on gym's original model; only ``"2.1.0"``, which
+            needs the ``engines`` extra and the ``Mujoco`` backend.
         frame_skip: Physics steps per control step.
     """
 
     name: ClassVar[str] = "gym/Hopper-v2"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "hopper.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     frame_skip: int = 4
 
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The model compiled with MuJoCo 2.1.0's rules."""
-        return load("hopper.xml")
+        return load(self.xml)
 
     def build(self) -> GymEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model))
+        return _env(self.name, self, _physics(self))
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly by ``5e-3``."""
@@ -263,22 +289,27 @@ class Walker2d:
     ``(-1, 1)``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: MuJoCo release to step on gym's original model; only ``"2.1.0"``, which
+            needs the ``engines`` extra and the ``Mujoco`` backend.
         frame_skip: Physics steps per control step.
     """
 
     name: ClassVar[str] = "gym/Walker2d-v2"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "walker2d.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     frame_skip: int = 4
 
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The model compiled with MuJoCo 2.1.0's rules."""
-        return load("walker2d.xml")
+        return load(self.xml)
 
     def build(self) -> GymEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model))
+        return _env(self.name, self, _physics(self))
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly by ``5e-3``."""
@@ -311,22 +342,27 @@ class HalfCheetah:
     velocity minus ``0.1`` times the squared action. Never terminates.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: MuJoCo release to step on gym's original model; only ``"2.1.0"``, which
+            needs the ``engines`` extra and the ``Mujoco`` backend.
         frame_skip: Physics steps per control step.
     """
 
     name: ClassVar[str] = "gym/HalfCheetah-v2"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "half_cheetah.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     frame_skip: int = 5
 
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The model compiled with MuJoCo 2.1.0's rules."""
-        return load("half_cheetah.xml")
+        return load(self.xml)
 
     def build(self) -> GymEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model))
+        return _env(self.name, self, _physics(self))
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions uniformly and velocities normally by ``0.1``."""
@@ -363,22 +399,27 @@ class Ant:
     ``[0.2, 1]``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: MuJoCo release to step on gym's original model; only ``"2.1.0"``, which
+            needs the ``engines`` extra and the ``Mujoco`` backend.
         frame_skip: Physics steps per control step.
     """
 
     name: ClassVar[str] = "gym/Ant-v2"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "ant.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     frame_skip: int = 5
 
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The model compiled with MuJoCo 2.1.0's rules."""
-        return load("ant.xml")
+        return load(self.xml)
 
     def build(self) -> GymEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model))
+        return _env(self.name, self, _physics(self))
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions uniformly and velocities normally by ``0.1``."""
