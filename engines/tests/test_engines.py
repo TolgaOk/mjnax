@@ -172,13 +172,13 @@ def test_release_steps(version, model_path):
 
 
 def test_releases_load_side_by_side(model_path):
-    """All releases load into one process, beside installed bindings if any, with separate state."""
+    """All releases load into one process with separate state, and installed bindings still load."""
+    first, *others = [Engine(version, model_path) for version in SHIPPED]
     if importlib.util.find_spec("mujoco") is not None:
         structs = importlib.import_module("mujoco._structs")
         functions = importlib.import_module("mujoco._functions")
         model = structs.MjModel.from_xml_path(model_path)
         functions.mj_step(model, structs.MjData(model))
-    first, *others = [Engine(version, model_path) for version in SHIPPED]
     first.lib.mj_step(first.model, first.data)
     assert first.scalar("mjData", first.data, "time")[0] == 0.005
     for other in others:
