@@ -54,6 +54,17 @@ XML = """
   </sensor>
 </mujoco>
 """
+SPARSE = {
+    "efc_J_rownnz",
+    "efc_J_rowadr",
+    "efc_J_rowsuper",
+    "efc_J_colind",
+    "efc_JT_rownnz",
+    "efc_JT_rowadr",
+    "efc_JT_rowsuper",
+    "efc_JT_colind",
+    "efc_JT",
+}
 DTYPES = {
     "mjtNum": np.float64,
     "int": np.int32,
@@ -187,7 +198,11 @@ def _bindings(version: str):
 )
 @pytest.mark.parametrize("version", ["3.1.6", "3.2.3"])
 def test_layout_matches_bindings(version, model_path):
-    """Every numeric field read through the layout equals the official bindings, bit for bit."""
+    """Every numeric field read through the layout equals the official bindings, bit for bit.
+
+    The index arrays of the sparse constraint Jacobian are skipped: this model's Jacobian is
+    dense, so MuJoCo leaves them unwritten.
+    """
     mujoco = _bindings(version)
     engine = Engine(version, model_path)
     model = mujoco.MjModel.from_xml_path(model_path)
@@ -203,30 +218,28 @@ def test_layout_matches_bindings(version, model_path):
         engine.lib.mj_step(engine.model, engine.data)
         mujoco.mj_step(model, data)
     option = engine.model + engine.layout["mjModel"]["fields"]["opt"]["offset"]
-    checked = 0
+    checked, mismatched = 0, []
     for struct, base, reference in (
         ("mjModel", engine.model, model),
         ("mjData", engine.data, data),
         ("mjOption", option, model.opt),
     ):
         for name, field in engine.layout[struct]["fields"].items():
-            if not hasattr(reference, name) or field["type"] not in DTYPES:
+            if not hasattr(reference, name) or field["type"] not in DTYPES or name in SPARSE:
                 continue
+            pointer = field["pointer"]
             ours = (
-                engine.array(struct, base, name)
-                if field["pointer"]
-                else engine.scalar(struct, base, name)
+                engine.array(struct, base, name) if pointer else engine.scalar(struct, base, name)
             )
             if ours is None:
                 continue
             theirs = np.asarray(getattr(reference, name))
             if theirs.dtype.kind not in "iuf":
                 continue
-            assert ours.size == theirs.size, (
-                f"{struct}.{name} has size {ours.size}, not {theirs.size}"
+            same = ours.size == theirs.size and np.array_equal(
+                ours.ravel(), theirs.ravel().astype(ours.dtype)
             )
-            assert np.array_equal(ours.ravel(), theirs.ravel().astype(ours.dtype)), (
-                f"{struct}.{name}"
-            )
+            mismatched += [] if same else [f"{struct}.{name}"]
             checked += 1
+    assert not mismatched
     assert checked > 300
