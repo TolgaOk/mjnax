@@ -10,6 +10,7 @@ description = "MuJoCo environments and offline datasets as JAX components."
 license = {text = "MIT License"}
 dependencies = [
     "chex==0.1.92",
+    "h5py==3.16.0",
     "jax==0.12.1",
     "mujoco==3.15.0",
     "mujoco-mjx==3.15.0",
