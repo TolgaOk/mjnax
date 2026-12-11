@@ -242,12 +242,16 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+engines = [
+    { name = "mjnax-engines" },
+]
 warp = [
     { name = "warp-lang" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "mjnax-engines" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "ty" },
@@ -262,20 +266,33 @@ requires-dist = [
     { name = "chex", specifier = "==0.1.92" },
     { name = "h5py", specifier = "==3.16.0" },
     { name = "jax", specifier = "==0.12.1" },
+    { name = "mjnax-engines", marker = "extra == 'engines'", specifier = "==0.1.0" },
     { name = "mujoco", specifier = "==3.15.0" },
     { name = "mujoco-mjx", specifier = "==3.15.0" },
     { name = "warp-lang", marker = "extra == 'warp'", specifier = "==1.17.0" },
 ]
-provides-extras = ["warp"]
+provides-extras = ["engines", "warp"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mjnax-engines", specifier = "==0.1.0" },
     { name = "pytest", specifier = "==9.0.1" },
     { name = "ruff", specifier = "==0.17.6" },
     { name = "ty", specifier = "==0.0.58" },
     { name = "warp-lang", specifier = "==1.17.0" },
 ]
 reference = [{ name = "gymnasium", extras = ["mujoco"], specifier = "==1.4.0" }]
+
+[[package]]
+name = "mjnax-engines"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ec/d5/f3b384251bf1dddf0ec9894c598dc6a7c8c62336cd7852915c978034dac7/mjnax_engines-0.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:5400a1f0c7df32579023cbff58da871e6da31332829fdbedbc433441ce16faa2", size = 6171195, upload-time = "2026-12-11T16:43:29.613Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/f3/962409b07cf767a35e6c034fa8b46c10c4b5d0a1ac8c46aad110c908a9f2/mjnax_engines-0.1.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:9610d71353e1d0257f2deaa67621d8de1c733b8c92d1b7501b7162457e0ff7cb", size = 3408833, upload-time = "2026-12-11T16:43:31.227Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/aa/d80ae05b303f47e6798c07b78afe8ea9238ce010f389081db9c29dc5cda2/mjnax_engines-0.1.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:585944104f600c02d418bad38463606ae2db30310b0393f2b7b632cfe0fafcbc", size = 4194556, upload-time = "2026-12-11T16:43:32.705Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/84/adff4f9dd049146fe403e52ec95e2c7efb9386cf2906e4de182ccb4071a6/mjnax_engines-0.1.0-py3-none-win_amd64.whl", hash = "sha256:ca09d868671c51f727b60b7fd25c7a7a0fdf9fa8c7e759050bc7232735e0bf75", size = 3793936, upload-time = "2026-12-11T16:43:34.087Z" },
+]
 
 [[package]]
 name = "ml-dtypes"
