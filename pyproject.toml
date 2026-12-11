@@ -30,6 +30,8 @@ module-root = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not download'"
+markers = ["download: downloads datasets; run with -m download"]
 
 [tool.ty.src]
 exclude = ["dev", "scripts"]
