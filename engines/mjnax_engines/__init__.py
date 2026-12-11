@@ -1,0 +1,51 @@
+"""Pinned MuJoCo C libraries with their struct layouts.
+
+Each shipped release lives in ``mujoco-<version>/`` with the unmodified C library from an
+official distribution, MuJoCo's license files, and ``layout.json``. The layout gives, for
+``mjModel``, ``mjData``, and ``mjOption``, every field's byte offset, C type, and item size;
+pointer fields carry their array shape as written in the release's headers, where strings
+name size fields such as ``"nbody"`` and integers are resolved constants.
+"""
+
+import functools
+import json
+import pathlib
+
+ROOT = pathlib.Path(__file__).parent
+
+
+def versions() -> tuple[str, ...]:
+    """MuJoCo releases shipped in this wheel, oldest first."""
+    found = [path.name.removeprefix("mujoco-") for path in ROOT.glob("mujoco-*") if path.is_dir()]
+    return tuple(sorted(found, key=lambda version: tuple(map(int, version.split(".")))))
+
+
+def _directory(version: str) -> pathlib.Path:
+    """Directory of a shipped release.
+
+    Raises:
+        ValueError: If the release is not shipped.
+    """
+    path = ROOT / f"mujoco-{version}"
+    if not path.is_dir():
+        raise ValueError(f"MuJoCo {version} is not shipped; available: {', '.join(versions())}")
+    return path
+
+
+@functools.cache
+def layout(version: str) -> dict:
+    """Struct layout of a shipped release.
+
+    Raises:
+        ValueError: If the release is not shipped.
+    """
+    return json.loads((_directory(version) / "layout.json").read_text())
+
+
+def library(version: str) -> pathlib.Path:
+    """Path of a shipped release's C library.
+
+    Raises:
+        ValueError: If the release is not shipped.
+    """
+    return _directory(version) / layout(version)["library"]
