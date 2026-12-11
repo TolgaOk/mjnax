@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, ClassVar, Protocol
 
-from mjnax.env import classic, gymnasium
+from mjnax.env import classic, gym, gymnasium
 from mjnax.env.env import Env
 
 
@@ -19,7 +19,7 @@ class Recipe(Protocol):
 
 
 _REGISTRY: dict[str, Recipe] = {
-    recipe.name: recipe for recipe in (*classic.RECIPES, *gymnasium.RECIPES)
+    recipe.name: recipe for recipe in (*classic.RECIPES, *gym.RECIPES, *gymnasium.RECIPES)
 }
 
 
