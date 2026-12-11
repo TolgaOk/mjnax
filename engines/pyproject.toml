@@ -1,0 +1,44 @@
+[project]
+name = "mjnax-engines"
+version = "0.1.0"
+description = "Pinned MuJoCo C libraries with their struct layouts, loadable side by side in one process."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT AND Apache-2.0"
+authors = [
+    {name = "Tolga Ok", email = "tok@tudelft.nl"}
+]
+
+[project.urls]
+Repository = "https://github.com/TolgaOk/mjnax"
+
+[tool.mjnax-engines]
+source = "https://pypi.org/pypi/mujoco/{version}/json"
+wheel = "mujoco-{version}-cp312-cp312-{platform}.whl"
+
+[tool.mjnax-engines.archive."2.1.0"]
+library = ["mujoco210/bin/libmujoco210nogl.so", "mujoco210/bin/mujoco210nogl.dll"]
+headers = "mujoco210/include/"
+notices = ["mujoco210/THIRD_PARTY_NOTICES"]
+license = "https://raw.githubusercontent.com/google-deepmind/mujoco/2.1.0/LICENSE"
+license-sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+[tool.mjnax-engines.archive."2.1.0".url]
+"manylinux_2_17_x86_64.manylinux2014_x86_64" = "https://github.com/google-deepmind/mujoco/releases/download/2.1.0/mujoco210-linux-x86_64.tar.gz"
+"win_amd64" = "https://github.com/google-deepmind/mujoco/releases/download/2.1.0/mujoco210-windows-x86_64.zip"
+
+[tool.mjnax-engines.sha256."2.1.0"]
+"manylinux_2_17_x86_64.manylinux2014_x86_64" = "a436ca2f4144c38b837205635bbd60ffe1162d5b44c87df22232795978d7d012"
+"win_amd64" = "c8f62eae60d28fa944e389e858b4e2b5afcec9bfac3bd8ddfbfc769d48c76f9c"
+
+[tool.mjnax-engines.sha256."3.1.6"]
+"manylinux_2_17_x86_64.manylinux2014_x86_64" = "07d3b8c270ba9ae5c87e8e37061277ccc0d46767959b68f2a5c5c1e065213021"
+"manylinux_2_17_aarch64.manylinux2014_aarch64" = "92e839b3a3758a0010673ec954a1728ce076be923f868d37739040b029489544"
+"macosx_11_0_arm64" = "37a41c5558bd8823da8b2822d2dd941a4c57ee11bf56be5e77ee157c0e5552a1"
+"win_amd64" = "49a6b3f88446686aebd345b12d1ec38259701215c7db355725499be9c0e53ef0"
+
+[tool.mjnax-engines.sha256."3.2.3"]
+"manylinux_2_17_x86_64.manylinux2014_x86_64" = "e46b0ca9db0c19df482cd0e6e8c95ddefcc4368b25ef28d34ed383f46f4a3bff"
+"manylinux_2_17_aarch64.manylinux2014_aarch64" = "53a628ae6a1e2aabcb443ea94675e2c762a667f386cfe895aea1d1dc48f9b7ba"
+"macosx_11_0_arm64" = "d3d1a619aa7b44651bd2e7e58d1d4acb89e4e3d0b5c41e25336f28cf4da110ea"
+"win_amd64" = "b627f496b3d2a2d8046706b1709cc4cdc7afe92e2f9e0daa2191dca9c6e33464"

@@ -8,16 +8,19 @@ that tasks read, together with a ``native`` payload that only the backend uses.
 - :class:`MjxWarp` steps MJX on its Warp implementation in float32, on CUDA GPUs
   or the CPU; requires the ``warp`` extra.
 - :class:`Mujoco` steps C MuJoCo on the host through ``jax.pure_callback``; it is
-  the reference against which the other backends are compared.
+  the reference against which the other backends are compared. Given an
+  :class:`~mjnax.env.engine.Engine`, it steps that pinned MuJoCo release instead of the
+  installed one.
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import chex
 import jax
@@ -28,6 +31,9 @@ from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 from mujoco import mjx
+
+if TYPE_CHECKING:
+    from mjnax.env.engine import Engine
 
 #: Quantities of C MuJoCo's ``mjData`` exposed to tasks, after the state fields.
 DERIVED = (
@@ -45,6 +51,19 @@ DERIVED = (
     "sensordata",
 )
 STATE = ("qpos", "qvel", "act", "ctrl", "time")
+#: Model fields that tasks read from the installed MuJoCo's compile, required to be
+#: identical in an engine's compile.
+ENGINE_CONSTANTS = (
+    "nq",
+    "nv",
+    "nu",
+    "na",
+    "nbody",
+    "nsite",
+    "nsensordata",
+    "qpos0",
+    "actuator_ctrlrange",
+)
 
 
 @dataclass
@@ -295,21 +314,53 @@ class Mujoco:
     in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable,
     and batched worlds are stepped sequentially.
 
+    With an ``engine``, the steps run on that pinned MuJoCo release, compiled from the
+    original MJCF file, and the solver of ``mj_model`` is copied to it. Tasks keep reading
+    constants from ``mj_model``, so the constants they read must compile identically.
+    Bit-exact results also need ``jax_enable_x64``, since the state crosses the callback
+    at JAX's default precision.
+
     Attributes:
         solvers: Constraint solvers this backend implements; all of C MuJoCo's.
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` after each step with
             ``mj_rnePostConstraint``.
+        engine: Pinned MuJoCo release to step instead of the installed one.
 
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
         where: Select between fresh and running data of one world.
+
+    Raises:
+        ValueError: If the engine compiles a constant that tasks read differently.
     """
 
     solvers: ClassVar[frozenset[enums.mjtSolver]] = frozenset(enums.mjtSolver.__members__.values())
     mj_model: structs.MjModel
     contact_forces: bool = False
+    engine: Engine | None = None
+
+    def __post_init__(self) -> None:
+        """Copy the solver to the engine and check the constants tasks read."""
+        if self.engine is None:
+            return
+        self.engine.model.opt.solver = int(self.mj_model.opt.solver)
+        differ = [
+            name
+            for name in ENGINE_CONSTANTS
+            if not np.array_equal(
+                np.asarray(getattr(self.mj_model, name)),
+                np.asarray(getattr(self.engine.model, name)),
+            )
+        ]
+        if self.mj_model.opt.timestep != self.engine.model.opt.timestep:
+            differ.append("opt.timestep")
+        if differ:
+            raise ValueError(
+                f"MuJoCo {self.engine.version} compiles {self.engine.path.name} with other "
+                f"{', '.join(differ)} than the installed MuJoCo"
+            )
 
     def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[jax.Array]:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
@@ -361,7 +412,34 @@ class Mujoco:
         warmstart = jax.ShapeDtypeStruct((*mj_data.qacc_warmstart.shape, words), np.uint32)
         return Data(**shapes, native=warmstart)
 
-    def _export(self, mj_data: structs.MjData) -> Data[np.ndarray]:
+    @contextlib.contextmanager
+    def _host_data(self) -> Iterator[Any]:
+        """Host data at the model's defaults, from the engine or the installed MuJoCo."""
+        if self.engine is None:
+            yield structs.MjData(self.mj_model)
+        else:
+            with self.engine.data() as mj_data:
+                yield mj_data
+
+    def _forward(self, mj_data: Any) -> None:
+        """Run ``mj_forward`` on host data."""
+        if self.engine is None:
+            functions.mj_forward(self.mj_model, mj_data)
+        else:
+            self.engine.forward()
+
+    def _advance(self, mj_data: Any, nstep: int) -> None:
+        """Run ``mj_step`` ``nstep`` times, then ``mj_rnePostConstraint`` if requested."""
+        if self.engine is None:
+            functions.mj_step(self.mj_model, mj_data, nstep)
+            if self.contact_forces:
+                functions.mj_rnePostConstraint(self.mj_model, mj_data)
+        else:
+            self.engine.step(nstep)
+            if self.contact_forces:
+                self.engine.rne_post_constraint()
+
+    def _export(self, mj_data: Any) -> Data[np.ndarray]:
         """Copy host data into the common view."""
         fields: dict[str, Any] = {
             name: np.array(getattr(mj_data, name)) for name in STATE + DERIVED
@@ -372,11 +450,11 @@ class Mujoco:
 
     def _host_init(self, qpos: np.ndarray, qvel: np.ndarray) -> Data[np.ndarray]:
         """Set the state and run ``mj_forward`` on the host."""
-        mj_data = structs.MjData(self.mj_model)
-        mj_data.qpos[:] = qpos
-        mj_data.qvel[:] = qvel
-        functions.mj_forward(self.mj_model, mj_data)
-        return self._export(mj_data)
+        with self._host_data() as mj_data:
+            mj_data.qpos[:] = qpos
+            mj_data.qvel[:] = qvel
+            self._forward(mj_data)
+            return self._export(mj_data)
 
     def _host_step(
         self,
@@ -390,14 +468,43 @@ class Mujoco:
         nstep: int,
     ) -> Data[np.ndarray]:
         """Restore the state, step C MuJoCo, and export the result."""
-        mj_data = structs.MjData(self.mj_model)
-        mj_data.qpos[:] = qpos
-        mj_data.qvel[:] = qvel
-        mj_data.act[:] = act
-        mj_data.time = float(time)
-        mj_data.qacc_warmstart[:] = warmstart
-        mj_data.ctrl[:] = ctrl
-        functions.mj_step(self.mj_model, mj_data, nstep)
-        if self.contact_forces:
-            functions.mj_rnePostConstraint(self.mj_model, mj_data)
-        return self._export(mj_data)
+        with self._host_data() as mj_data:
+            mj_data.qpos[:] = qpos
+            mj_data.qvel[:] = qvel
+            mj_data.act[:] = act
+            mj_data.time = float(time)
+            mj_data.qacc_warmstart[:] = warmstart
+            mj_data.ctrl[:] = ctrl
+            self._advance(mj_data, nstep)
+            return self._export(mj_data)
+
+
+def create(
+    backend: Callable[..., Any] | None,
+    mj_model: structs.MjModel,
+    *,
+    contact_forces: bool = False,
+    engine: Engine | None = None,
+) -> Any:
+    """Construct the physics of a task from its backend and engine settings.
+
+    Args:
+        backend: Backend constructor, or ``None`` for :class:`Mjx`, or :class:`Mujoco`
+            when an engine is given.
+        mj_model: Host MuJoCo model.
+        contact_forces: Compute ``cfrc_ext`` after each step.
+        engine: Pinned MuJoCo release, stepped by :class:`Mujoco`.
+
+    Raises:
+        ValueError: If an engine is given with a backend other than :class:`Mujoco`.
+    """
+    if engine is None:
+        return (backend or Mjx)(mj_model, contact_forces=contact_forces)
+    if backend not in (None, Mujoco):
+        name = getattr(backend, "__name__", None) or getattr(
+            getattr(backend, "func", None), "__name__", repr(backend)
+        )
+        raise ValueError(
+            f"MuJoCo engine {engine.version} runs only on the Mujoco backend, not {name}"
+        )
+    return Mujoco(mj_model, contact_forces=contact_forces, engine=engine)

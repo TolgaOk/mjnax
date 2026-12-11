@@ -1,0 +1,114 @@
+"""Tests of tasks stepped on pinned MuJoCo engines; skipped without the engines extra.
+
+The fixtures replay recorded trajectories: Minari's own episodes for MuJoCo 3.1.6 and 3.2.3,
+and gym 0.23.1 on mujoco-py with MuJoCo 2.1.0 for the D4RL tasks. Observations are
+compared bit for bit on Linux x86_64, the platform both were recorded on, and to
+floating-point rounding elsewhere.
+"""
+
+import json
+import platform
+import sys
+from pathlib import Path
+from typing import cast
+
+import jax
+import jax.numpy as jnp
+import jax.random as jrd
+import numpy as np
+import pytest
+
+import mjnax.env
+from mjnax.env import physics
+from mjnax.env.env import Box
+
+mjnax_engines = pytest.importorskip("mjnax_engines")
+
+DATA = Path(__file__).parent / "data"
+SHIPPED = mjnax_engines.versions()
+EXACT = sys.platform == "linux" and platform.machine() == "x86_64"
+MINARI = json.loads((DATA / "minari_engines.json").read_text())["cases"]
+MUJOCO_PY = json.loads((DATA / "mujoco210_engines.json").read_text())["cases"]
+
+
+def _replay(case: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Observations and rewards of a case's actions from its reset state, in float64."""
+    engine = case["env_kwargs"]["engine"]
+    if engine not in SHIPPED:
+        pytest.skip(f"MuJoCo {engine} is not shipped for this platform")
+    with jax.enable_x64(True):
+        env = mjnax.env.make(case["env"], **case["env_kwargs"])
+        phys, task = env.physics, env.task
+        step = jax.jit(lambda data, act: phys.step(data, task.ctrl(act), task.frame_skip))
+        obs, reward = jax.jit(task.obs), jax.jit(task.reward)
+        data = phys.init(jnp.asarray(case["qpos"]), jnp.asarray(case["qvel"]))
+        observations, rewards = [], []
+        for act in map(jnp.asarray, case["actions"]):
+            following = step(data, act)
+            observations.append(np.asarray(obs(following)))
+            rewards.append(float(reward(data, act, following)))
+            data = following
+    return np.array(observations), np.array(rewards)
+
+
+def _assert_reproduced(ours: np.ndarray, recorded: list) -> None:
+    """Bit for bit on the recording platform, else to floating-point rounding."""
+    if EXACT:
+        np.testing.assert_array_equal(ours, np.asarray(recorded))
+    else:
+        np.testing.assert_allclose(ours, np.asarray(recorded), rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("case", MINARI, ids=[case["dataset"] for case in MINARI])
+def test_engine_reproduces_minari_observations(case):
+    observations, _ = _replay(case)
+    _assert_reproduced(observations, case["observations"])
+
+
+@pytest.mark.parametrize("case", MUJOCO_PY, ids=[case["env"] for case in MUJOCO_PY])
+def test_engine_reproduces_mujoco_py(case):
+    """Observations match bit for bit; rewards match to rounding, as XLA fuses their arithmetic."""
+    observations, rewards = _replay(case)
+    _assert_reproduced(observations, case["observations"])
+    np.testing.assert_allclose(rewards, case["rewards"], rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("version", [v for v in SHIPPED if v.startswith("3.")])
+@pytest.mark.parametrize("name", ["gymnasium/Humanoid-v5", "gymnasium/HumanoidStandup-v5"])
+def test_engine_compiles_the_masses_tasks_read(name, version):
+    phys = cast(physics.Mujoco, mjnax.env.make(name, engine=version).physics)
+    assert phys.engine is not None
+    np.testing.assert_array_equal(phys.mj_model.body_mass, phys.engine.model.body_mass)
+
+
+def test_engine_steps_batches_like_single_worlds():
+    with jax.enable_x64(True):
+        env = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6")
+        keys = jrd.split(jrd.PRNGKey(0), 3)
+        shape = cast(Box, env.spec.act).shape
+        acts = jrd.uniform(jrd.PRNGKey(1), (3, *shape), minval=-1, maxval=1)
+        batch, _ = jax.jit(jax.vmap(env.step))(keys, acts, jax.vmap(env.init)(keys))
+        for i in range(3):
+            single, _ = env.step(keys[i], acts[i], env.init(keys[i]))
+            np.testing.assert_array_equal(batch.nobs[i], single.nobs)
+
+
+def test_engine_selects_the_mujoco_backend():
+    phys = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics
+    assert isinstance(phys, physics.Mujoco)
+    assert phys.engine is not None and phys.engine.version == "3.1.6"
+
+
+def test_engine_rejects_mjx_backends():
+    with pytest.raises(ValueError, match="only on the Mujoco backend, not Mjx"):
+        mjnax.env.make("gymnasium/Hopper-v5", backend=physics.Mjx, engine="3.1.6")
+
+
+def test_gym_tasks_reject_other_engines():
+    with pytest.raises(ValueError, match="runs on MuJoCo engines 2.1.0, not 3.1.6"):
+        mjnax.env.make("gym/Hopper-v2", engine="3.1.6")
+
+
+def test_unshipped_engine_raises():
+    with pytest.raises(ValueError, match="is not shipped"):
+        mjnax.env.make("gymnasium/Hopper-v5", engine="1.0.0")

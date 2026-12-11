@@ -3,9 +3,11 @@
 Each task reproduces the observation, reward, termination, and reset distribution
 of ``gymnasium/envs/mujoco/<task>_v5.py`` on the unmodified v5 models. Task fields
 carry the keyword arguments of the Gymnasium constructor under the same names, plus
-the physics backend and the constraint solver, and ``build`` composes the task with
-its backend. On the ``Mujoco`` backend the tasks match Gymnasium to floating-point
-rounding; resets match in distribution.
+the physics backend, the MuJoCo engine, and the constraint solver, and ``build``
+composes the task with its backend. On the ``Mujoco`` backend the tasks match Gymnasium
+to floating-point rounding; resets match in distribution. An ``engine`` such as
+``"3.1.6"`` steps that pinned MuJoCo release instead of the installed one, as Minari's
+datasets were recorded on.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from mujoco import _enums as enums
 from mujoco import _structs as structs
 
 from mjnax.env import physics
+from mjnax.env.engine import Engine
 from mjnax.env.env import Backend, Box, Env, Physics, Spec, Task
 
 _ASSETS = Path(__file__).parents[1] / "assets" / "gymnasium"
@@ -42,6 +45,12 @@ def _load(xml: str, solver: Solver) -> structs.MjModel:
     mj_model = physics.load(_ASSETS / xml)
     mj_model.opt.solver = _SOLVERS[solver]
     return mj_model
+
+
+def _physics(task: Any, contact_forces: bool = False) -> Physics[Data]:
+    """Physics of a v5 task from its backend and engine settings."""
+    engine = None if task.engine is None else Engine(task.engine, _ASSETS / task.xml)
+    return physics.create(task.backend, task.mj_model, contact_forces=contact_forces, engine=engine)
 
 
 def _env(
@@ -128,7 +137,10 @@ class Hopper:
     """Hop forward with a one-legged planar robot; ``gymnasium/Hopper-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         forward_reward_weight: Weight of the forward velocity reward.
@@ -143,7 +155,9 @@ class Hopper:
     """
 
     name: ClassVar[str] = "gymnasium/Hopper-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "hopper.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 4
     forward_reward_weight: float = 1.0
@@ -159,7 +173,7 @@ class Hopper:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("hopper.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     @property
     def dt(self) -> float:
@@ -168,7 +182,7 @@ class Hopper:
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 1000)
+        return _env(self.name, self, _physics(self), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly."""
@@ -209,7 +223,10 @@ class Walker2d:
     """Walk forward with a two-legged planar robot; ``gymnasium/Walker2d-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         forward_reward_weight: Weight of the forward velocity reward.
@@ -223,7 +240,9 @@ class Walker2d:
     """
 
     name: ClassVar[str] = "gymnasium/Walker2d-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "walker2d_v5.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 4
     forward_reward_weight: float = 1.0
@@ -238,7 +257,7 @@ class Walker2d:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("walker2d_v5.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     @property
     def dt(self) -> float:
@@ -247,7 +266,7 @@ class Walker2d:
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 1000)
+        return _env(self.name, self, _physics(self), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly."""
@@ -285,7 +304,10 @@ class HalfCheetah:
     """Run forward with a planar cheetah; ``gymnasium/HalfCheetah-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         forward_reward_weight: Weight of the forward velocity reward.
@@ -295,7 +317,9 @@ class HalfCheetah:
     """
 
     name: ClassVar[str] = "gymnasium/HalfCheetah-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "half_cheetah.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 5
     forward_reward_weight: float = 1.0
@@ -306,7 +330,7 @@ class HalfCheetah:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("half_cheetah.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     @property
     def dt(self) -> float:
@@ -315,7 +339,7 @@ class HalfCheetah:
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 1000)
+        return _env(self.name, self, _physics(self), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions uniformly and velocities normally."""
@@ -344,7 +368,10 @@ class Swimmer:
     """Swim forward with a three-link robot in a viscous fluid; ``gymnasium/Swimmer-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         forward_reward_weight: Weight of the forward velocity reward.
@@ -354,7 +381,9 @@ class Swimmer:
     """
 
     name: ClassVar[str] = "gymnasium/Swimmer-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "swimmer.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 4
     forward_reward_weight: float = 1.0
@@ -365,7 +394,7 @@ class Swimmer:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("swimmer.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     @property
     def dt(self) -> float:
@@ -374,7 +403,7 @@ class Swimmer:
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 1000)
+        return _env(self.name, self, _physics(self), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly."""
@@ -408,6 +437,8 @@ class Ant:
 
     Attributes:
         backend: Physics backend constructor.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         forward_reward_weight: Weight of the forward velocity reward.
@@ -424,7 +455,9 @@ class Ant:
     """
 
     name: ClassVar[str] = "gymnasium/Ant-v5"
+    xml: ClassVar[str] = "ant.xml"
     backend: Backend[Data] = physics.Mujoco
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 5
     forward_reward_weight: float = 1.0
@@ -442,7 +475,7 @@ class Ant:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("ant.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     @property
     def dt(self) -> float:
@@ -455,7 +488,7 @@ class Ant:
         Raises:
             ValueError: If the backend is not ``Mujoco``.
         """
-        phys = self.backend(self.mj_model, contact_forces=True)
+        phys = _physics(self, contact_forces=True)
         if not isinstance(phys, physics.Mujoco):
             raise ValueError(
                 f"{self.name} does not support the {type(phys).__name__} backend: MJX "
@@ -514,6 +547,8 @@ class Humanoid:
 
     Attributes:
         backend: Physics backend constructor.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         forward_reward_weight: Weight of the center-of-mass velocity reward.
@@ -532,7 +567,9 @@ class Humanoid:
     """
 
     name: ClassVar[str] = "gymnasium/Humanoid-v5"
+    xml: ClassVar[str] = "humanoid.xml"
     backend: Backend[Data] = physics.Mujoco
+    engine: str | None = None
     solver: Solver = "pgs"
     frame_skip: int = 5
     forward_reward_weight: float = 1.25
@@ -552,7 +589,7 @@ class Humanoid:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("humanoid.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     @property
     def dt(self) -> float:
@@ -561,7 +598,7 @@ class Humanoid:
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model, contact_forces=True), 1000)
+        return _env(self.name, self, _physics(self, contact_forces=True), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly."""
@@ -612,6 +649,8 @@ class HumanoidStandup:
 
     Attributes:
         backend: Physics backend constructor.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         uph_cost_weight: Unused, as in Gymnasium v5.
@@ -627,7 +666,9 @@ class HumanoidStandup:
     """
 
     name: ClassVar[str] = "gymnasium/HumanoidStandup-v5"
+    xml: ClassVar[str] = "humanoidstandup.xml"
     backend: Backend[Data] = physics.Mujoco
+    engine: str | None = None
     solver: Solver = "pgs"
     frame_skip: int = 5
     uph_cost_weight: float = 1.0
@@ -644,11 +685,11 @@ class HumanoidStandup:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("humanoidstandup.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model, contact_forces=True), 1000)
+        return _env(self.name, self, _physics(self, contact_forces=True), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly."""
@@ -681,14 +722,19 @@ class InvertedPendulum:
     """Balance a pole on a cart; ``gymnasium/InvertedPendulum-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         reset_noise_scale: Half-width of the uniform reset noise.
     """
 
     name: ClassVar[str] = "gymnasium/InvertedPendulum-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "inverted_pendulum.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 2
     reset_noise_scale: float = 1e-2
@@ -696,11 +742,11 @@ class InvertedPendulum:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("inverted_pendulum.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 1000)
+        return _env(self.name, self, _physics(self), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions and velocities uniformly."""
@@ -729,7 +775,10 @@ class InvertedDoublePendulum:
     """Balance a two-link pole on a cart; ``gymnasium/InvertedDoublePendulum-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         healthy_reward: Reward per step before termination.
@@ -737,7 +786,9 @@ class InvertedDoublePendulum:
     """
 
     name: ClassVar[str] = "gymnasium/InvertedDoublePendulum-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "inverted_double_pendulum.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 5
     healthy_reward: float = 10.0
@@ -746,11 +797,11 @@ class InvertedDoublePendulum:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("inverted_double_pendulum.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 1000)
+        return _env(self.name, self, _physics(self), 1000)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions uniformly and velocities normally."""
@@ -791,7 +842,10 @@ class Reacher:
     """Reach a random target with a two-link arm; ``gymnasium/Reacher-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         reward_dist_weight: Weight of the fingertip distance penalty.
@@ -799,7 +853,9 @@ class Reacher:
     """
 
     name: ClassVar[str] = "gymnasium/Reacher-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "reacher.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 2
     reward_dist_weight: float = 1.0
@@ -808,11 +864,11 @@ class Reacher:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("reacher.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 50)
+        return _env(self.name, self, _physics(self), 50)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb the arm, draw a target in a disc of radius 0.2, and hold it still."""
@@ -861,7 +917,10 @@ class Pusher:
     """Push a cylinder to a goal with a seven-joint arm; ``gymnasium/Pusher-v5``.
 
     Attributes:
-        backend: Physics backend constructor.
+        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
+            with an engine.
+        engine: Pinned MuJoCo release to step, such as ``"3.1.6"``; needs the ``engines``
+            extra and the ``Mujoco`` backend.
         solver: Constraint solver.
         frame_skip: Physics steps per control step.
         reward_near_weight: Weight of the tip-to-cylinder distance penalty.
@@ -870,7 +929,9 @@ class Pusher:
     """
 
     name: ClassVar[str] = "gymnasium/Pusher-v5"
-    backend: Backend[Data] = physics.Mjx
+    xml: ClassVar[str] = "pusher_v5.xml"
+    backend: Backend[Data] | None = None
+    engine: str | None = None
     solver: Solver = "newton"
     frame_skip: int = 5
     reward_near_weight: float = 0.5
@@ -880,11 +941,11 @@ class Pusher:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """The v5 model with ``solver`` set."""
-        return _load("pusher_v5.xml", self.solver)
+        return _load(self.xml, self.solver)
 
     def build(self) -> GymnasiumEnv:
         """Compose the task with its backend."""
-        return _env(self.name, self, self.backend(self.mj_model), 100)
+        return _env(self.name, self, _physics(self), 100)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Draw a cylinder position more than 0.17 from the goal at the origin."""
