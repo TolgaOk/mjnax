@@ -8,6 +8,7 @@ import ctypes
 import importlib
 import importlib.util
 import os
+import platform
 import re
 import sys
 
@@ -15,6 +16,12 @@ import mjnax_engines
 import numpy as np
 import pytest
 
+LEGACY = {("linux", "x86_64"), ("win32", "AMD64")}
+SHIPPED = (
+    ("2.1.0", "3.1.6", "3.2.3")
+    if (sys.platform, platform.machine()) in LEGACY
+    else ("3.1.6", "3.2.3")
+)
 XML = """
 <mujoco>
   <option timestep="0.005"/>
@@ -127,8 +134,8 @@ def model_path(tmp_path_factory) -> str:
 
 
 def test_versions_are_shipped():
-    """Both pinned releases ship with a library and a layout of their own version."""
-    assert mjnax_engines.versions() == ("3.1.6", "3.2.3")
+    """The releases pinned for this platform ship with a library and a layout of their version."""
+    assert mjnax_engines.versions() == SHIPPED
     for version in mjnax_engines.versions():
         assert mjnax_engines.library(version).is_file()
         assert mjnax_engines.layout(version)["version"] == version
@@ -136,11 +143,11 @@ def test_versions_are_shipped():
 
 def test_unknown_version_raises():
     """A release that is not shipped is rejected with the available ones."""
-    with pytest.raises(ValueError, match="available: 3.1.6, 3.2.3"):
-        mjnax_engines.library("2.1.0")
+    with pytest.raises(ValueError, match=f"available: {', '.join(SHIPPED)}"):
+        mjnax_engines.library("2.0.0")
 
 
-@pytest.mark.parametrize("version", ["3.1.6", "3.2.3"])
+@pytest.mark.parametrize("version", SHIPPED)
 def test_release_steps(version, model_path):
     """A release loads, reports its version, and advances time by its timestep."""
     engine = Engine(version, model_path)
@@ -154,16 +161,17 @@ def test_release_steps(version, model_path):
 
 
 def test_releases_load_side_by_side(model_path):
-    """Both releases load into one process, beside installed bindings if any, with separate state."""
+    """All releases load into one process, beside installed bindings if any, with separate state."""
     if importlib.util.find_spec("mujoco") is not None:
         structs = importlib.import_module("mujoco._structs")
         functions = importlib.import_module("mujoco._functions")
         model = structs.MjModel.from_xml_path(model_path)
         functions.mj_step(model, structs.MjData(model))
-    first, second = Engine("3.1.6", model_path), Engine("3.2.3", model_path)
+    first, *others = [Engine(version, model_path) for version in SHIPPED]
     first.lib.mj_step(first.model, first.data)
     assert first.scalar("mjData", first.data, "time")[0] == 0.005
-    assert second.scalar("mjData", second.data, "time")[0] == 0.0
+    for other in others:
+        assert other.scalar("mjData", other.data, "time")[0] == 0.0
 
 
 def _bindings(version: str):

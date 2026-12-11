@@ -1,7 +1,7 @@
 """Pinned MuJoCo C libraries with their struct layouts.
 
-Each shipped release lives in ``mujoco-<version>/`` with the unmodified C library from the
-official ``mujoco`` wheel, MuJoCo's license files, and ``layout.json``. The layout gives, for
+Each shipped release lives in ``mujoco-<version>/`` with the unmodified C library from an
+official distribution, MuJoCo's license files, and ``layout.json``. The layout gives, for
 ``mjModel``, ``mjData``, and ``mjOption``, every field's byte offset, C type, and item size;
 pointer fields carry their array shape as written in the release's headers, where strings
 name size fields such as ``"nbody"`` and integers are resolved constants.
