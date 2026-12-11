@@ -1,0 +1,173 @@
+"""Parity of the gym v2 tasks with gym 0.23.1 on MuJoCo 2.1.0, the engine of D4RL.
+
+``data/mujoco210.json`` holds the compiled models and three one-step transitions per
+task of gym 0.23.1 on mujoco-py 2.1.2.14 and MuJoCo 2.1.0, started from states of the
+D4RL ``<task>-medium-v2`` datasets.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+from pathlib import Path
+from typing import cast
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from mujoco import _functions as functions
+
+import mjnax.env
+from mjnax.env import gym, physics
+from mjnax.env.env import Box
+
+GOLDEN = json.loads((Path(__file__).parent / "data" / "mujoco210.json").read_text())
+RECIPES = {recipe.name: recipe for recipe in gym.RECIPES}
+NAMES = list(RECIPES)
+SHAPES = {
+    "gym/Hopper-v2": (11, 3),
+    "gym/Walker2d-v2": (17, 6),
+    "gym/HalfCheetah-v2": (17, 6),
+    "gym/Ant-v2": (111, 8),
+}
+WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
+
+
+def _tensors(mj_model) -> np.ndarray:
+    """Inertia tensors of all bodies in their body frames."""
+    out = []
+    for moments, quat in zip(mj_model.body_inertia, mj_model.body_iquat, strict=True):
+        rot = np.zeros(9)
+        functions.mju_quat2Mat(rot, quat)
+        rot = rot.reshape(3, 3)
+        out.append(rot @ np.diag(moments) @ rot.T)
+    return np.array(out)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_compiled_model_matches_mujoco_210(name):
+    mj_model = RECIPES[name].mj_model
+    golden = GOLDEN[name]
+    np.testing.assert_allclose(mj_model.body_mass, golden["body_mass"], rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(mj_model.body_ipos, golden["body_ipos"], atol=1e-12)
+    np.testing.assert_allclose(_tensors(mj_model), golden["body_inertia_tensor"], atol=1e-12)
+    np.testing.assert_allclose(mj_model.actuator_acc0, golden["actuator_acc0"], rtol=1e-9)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_step_matches_mujoco_210(name):
+    with jax.enable_x64(True):
+        env = mjnax.env.make(name, backend=physics.Mujoco)
+        step = jax.jit(
+            lambda data, act: env.physics.step(data, env.task.ctrl(act), env.task.frame_skip)
+        )
+        for transition in GOLDEN[name]["transitions"]:
+            data = env.physics.init(
+                jnp.asarray(transition["qpos"]), jnp.asarray(transition["qvel"])
+            )
+            data = step(data, jnp.asarray(transition["act"]))
+            np.testing.assert_allclose(data.qpos, transition["next_qpos"], atol=1e-9)
+            np.testing.assert_allclose(data.qvel, transition["next_qvel"], atol=1e-9)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_spec_matches_gym(name):
+    env = mjnax.env.make(name)
+    obs, act = cast(Box, env.spec.obs), cast(Box, env.spec.act)
+    assert (obs.shape[0], act.shape[0]) == SHAPES[name]
+    np.testing.assert_array_equal(act.low, -1.0)
+    np.testing.assert_array_equal(act.high, 1.0)
+    assert env.spec.max_eps_len == 1000
+
+
+def test_contact_margins_combine_by_maximum():
+    for name, margin in [("gym/Hopper-v2", 1e-3), ("gym/Ant-v2", 1e-2)]:
+        mj_model = RECIPES[name].mj_model
+        np.testing.assert_array_equal(mj_model.geom_margin, margin / 2)
+
+
+def _data(name, qpos_updates):
+    """Data of a task at its reference pose with some positions replaced."""
+    env = mjnax.env.make(name, backend=physics.Mujoco)
+    qpos = jnp.asarray(env.physics.mj_model.qpos0)
+    for index, value in qpos_updates.items():
+        qpos = qpos.at[index].set(value)
+    return env, env.physics.init(qpos, jnp.zeros(env.physics.mj_model.nv))
+
+
+@pytest.mark.parametrize(
+    ("name", "updates", "expected"),
+    [
+        ("gym/Hopper-v2", {1: 0.71}, False),
+        ("gym/Hopper-v2", {1: 0.7}, True),
+        ("gym/Hopper-v2", {2: 0.2}, True),
+        ("gym/Hopper-v2", {3: 100.0}, True),
+        ("gym/Walker2d-v2", {1: 1.99}, False),
+        ("gym/Walker2d-v2", {1: 2.0}, True),
+        ("gym/Walker2d-v2", {1: 0.8}, True),
+        ("gym/Walker2d-v2", {2: -1.0}, True),
+        ("gym/Ant-v2", {2: 1.0}, False),
+        ("gym/Ant-v2", {2: 0.2}, False),
+        ("gym/Ant-v2", {2: 1.01}, True),
+        ("gym/Ant-v2", {2: 0.19}, True),
+    ],
+)
+def test_termination_bounds_match_gym(name, updates, expected):
+    env, data = _data(name, updates)
+    assert bool(env.task.term(data, jnp.zeros(env.physics.mj_model.nu), data)) == expected
+
+
+def test_half_cheetah_never_terminates():
+    env, data = _data("gym/HalfCheetah-v2", {1: -5.0})
+    assert not bool(env.task.term(data, jnp.zeros(6), data))
+
+
+def test_ant_reports_zero_external_forces():
+    env, data = _data("gym/Ant-v2", {2: 0.3})
+    data = env.physics.step(data, jnp.ones(8), 5)
+    np.testing.assert_array_equal(env.task.obs(data)[27:], 0.0)
+    assert float(env.task.reward(data, jnp.zeros(8), data)) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("name", "scale", "normal"),
+    [
+        ("gym/Hopper-v2", 5e-3, False),
+        ("gym/Walker2d-v2", 5e-3, False),
+        ("gym/HalfCheetah-v2", 0.1, True),
+        ("gym/Ant-v2", 0.1, True),
+    ],
+)
+def test_reset_distribution_matches_gym(name, scale, normal):
+    count = 4000
+    env = mjnax.env.make(name, backend=physics.Mujoco)
+    keys = jax.random.split(jax.random.key(0), count)
+    data = jax.jit(jax.vmap(lambda key: env.task.reset(key, env.physics)))(keys)
+    offset = np.asarray(data.qpos) - env.physics.mj_model.qpos0
+    assert np.abs(offset).max() <= scale
+    np.testing.assert_allclose(offset.std(0), scale / np.sqrt(3), rtol=0.1)
+    qvel = np.asarray(data.qvel)
+    np.testing.assert_allclose(qvel.std(0), scale if normal else scale / np.sqrt(3), rtol=0.1)
+    np.testing.assert_allclose(qvel.mean(0), 0.0, atol=5 * scale / np.sqrt(count))
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP, physics.Mujoco])
+@pytest.mark.parametrize("name", NAMES)
+def test_task_runs_on_backends(name, backend):
+    env = mjnax.env.make(name, backend=backend)
+    keys = jax.random.split(jax.random.key(0), 4)
+    state = jax.vmap(env.init)(keys)
+    act = jnp.zeros((4, *cast(Box, env.spec.act).shape))
+    transition, _ = jax.jit(jax.vmap(env.step))(keys, act, state)
+    assert transition.nobs.shape == (4, *cast(Box, env.spec.obs).shape)
+    assert np.isfinite(np.asarray(transition.nobs)).all()
+
+
+def test_load_rejects_unequal_margins(tmp_path, monkeypatch):
+    xml = (gym._ASSETS / "hopper.xml").read_text()
+    xml = xml.replace('name="floor"', 'name="floor" margin="0.01"', 1)
+    (tmp_path / "hopper.xml").write_text(xml)
+    monkeypatch.setattr(gym, "_ASSETS", tmp_path)
+    with pytest.raises(ValueError, match="margins"):
+        gym.load("hopper.xml")
