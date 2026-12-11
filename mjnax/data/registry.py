@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import Any, Protocol
 
+from mjnax.data import d4rl
 from mjnax.data.dataset import Dataset, cache_dir
 
 
 class Recipe(Protocol):
     """Frozen dataclass that downloads and reads one dataset."""
 
-    name: ClassVar[str]
+    @property
+    def name(self) -> str: ...
 
     def load(self, root: Path) -> Dataset[Any]: ...
 
 
-RECIPES: tuple[Recipe, ...] = ()
+RECIPES: tuple[Recipe, ...] = d4rl.RECIPES
 _REGISTRY: dict[str, Recipe] = {recipe.name: recipe for recipe in RECIPES}
 
 
