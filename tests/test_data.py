@@ -100,6 +100,13 @@ def test_fetch_rejects_a_wrong_digest_without_leaving_files(tmp_path):
     assert list(cache.iterdir()) == []
 
 
+def test_fetch_leaves_no_files_when_the_download_fails(tmp_path):
+    cache = tmp_path / "cache"
+    with pytest.raises(OSError):
+        fetch((tmp_path / "missing.bin").as_uri(), cache / "file.bin", "0" * 64)
+    assert list(cache.iterdir()) == []
+
+
 def test_fetch_rejects_a_corrupted_cached_file(tmp_path):
     path = tmp_path / "file.bin"
     path.write_bytes(b"corrupted")

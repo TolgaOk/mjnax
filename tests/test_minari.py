@@ -33,7 +33,7 @@ def _write(path):
 
 def test_mujoco_concatenates_episodes_in_order(tmp_path):
     source = tmp_path / "main_data.hdf5"
-    recipe = minari.Mujoco(
+    recipe = minari.Recipe(
         name="minari/hopper-expert-v0",
         env="gymnasium/Hopper-v5",
         url=source.as_uri(),
@@ -61,20 +61,23 @@ def test_mujoco_concatenates_episodes_in_order(tmp_path):
 
 
 def test_registry_lists_every_minari_dataset_with_a_registered_env():
+    recipes = minari.RELEASE.recipes()
     assert [n for n in mjnax.data.names() if n.startswith("minari/")] == sorted(
-        r.name for r in minari.RECIPES
+        r.name for r in recipes
     )
-    assert len(minari.RECIPES) == 28
-    for recipe in minari.RECIPES:
-        assert recipe.url.startswith(minari.URL) and len(recipe.sha256) == 64
+    assert len(recipes) == 28
+    for recipe in recipes:
+        assert recipe.url.startswith(minari.RELEASE.url) and len(recipe.sha256) == 64
         fields = {f.name for f in dataclasses.fields(type(mjnax.env.recipe(recipe.env)))}
         assert set(recipe.env_kwargs) <= fields
 
 
 def test_minari_engines_follow_the_recordings():
-    engines = {r.name: r.env_kwargs["engine"] for r in minari.RECIPES}
+    engines = {r.name: r.env_kwargs["engine"] for r in minari.RELEASE.recipes()}
     assert engines.pop("minari/ant-expert-v0") == "3.2.3"
     assert set(engines.values()) == {"3.1.6"}
-    standup = {r.name: r.env_kwargs for r in minari.RECIPES if "humanoidstandup" in r.name}
+    standup = {
+        r.name: r.env_kwargs for r in minari.RELEASE.recipes() if "humanoidstandup" in r.name
+    }
     for kwargs in standup.values():
         assert kwargs["ctrl_cost_weight"] == 0 and kwargs["impact_cost_weight"] == 0

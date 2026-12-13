@@ -110,8 +110,8 @@ def _sha256(path: Path) -> str:
 def fetch(url: str, path: Path, sha256: str) -> Path:
     """Download ``url`` to ``path`` once and verify its SHA-256 digest.
 
-    The file is written to a temporary name and moved into place after it verifies,
-    so an interrupted download leaves no file at ``path``.
+    The file is written to a temporary name and moved into place after it verifies;
+    a failed or interrupted download leaves no file behind.
 
     Args:
         url: Source URL.
@@ -128,13 +128,15 @@ def fetch(url: str, path: Path, sha256: str) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
             partial = Path(tmp.name)
-            with urllib.request.urlopen(url) as response:
+        try:
+            with partial.open("wb") as out, urllib.request.urlopen(url) as response:
                 for chunk in iter(lambda: response.read(1 << 20), b""):
-                    tmp.write(chunk)
-        if _sha256(partial) != sha256:
-            partial.unlink()
-            raise ValueError(f"Download of {url} does not match its SHA-256 digest {sha256}")
-        partial.replace(path)
+                    out.write(chunk)
+            if _sha256(partial) != sha256:
+                raise ValueError(f"Download of {url} does not match its SHA-256 digest {sha256}")
+            partial.replace(path)
+        finally:
+            partial.unlink(missing_ok=True)
     elif _sha256(path) != sha256:
         raise ValueError(f"{path} does not match its SHA-256 digest {sha256}; delete it to retry")
     return path
