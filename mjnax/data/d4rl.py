@@ -134,7 +134,7 @@ class Release:
         """One recipe per dataset."""
         return tuple(
             Recipe(
-                name=f"d4rl/{task.name}-{kind}-v2",
+                name=_name(task, kind),
                 env=task.env,
                 url=f"{self.url}{task.name}_{kind.replace('-', '_')}-v2.hdf5",
                 sha256=file.sha256,
@@ -143,6 +143,27 @@ class Release:
             for task in self.tasks
             for kind, file in task.files()
         )
+
+    def task(self, name: str) -> Task:
+        """The task of a dataset or of an environment of the release.
+
+        Args:
+            name: A dataset, such as ``"d4rl/hopper-medium-v2"``, or an environment,
+                such as ``"gym/Hopper-v2"``.
+
+        Raises:
+            ValueError: If ``name`` is neither a dataset nor an environment of the release.
+        """
+        for task in self.tasks:
+            if name == task.env or any(name == _name(task, kind) for kind, _ in task.files()):
+                return task
+        envs = [task.env for task in self.tasks]
+        raise ValueError(f"{name!r} is neither a D4RL dataset nor one of its environments {envs}")
+
+
+def _name(task: Task, kind: str) -> str:
+    """Qualified name of a task's dataset of a kind."""
+    return f"d4rl/{task.name}-{kind}-v2"
 
 
 RELEASE = Release(
@@ -204,18 +225,16 @@ def normalized_score(name: str, returns: np.ndarray | float) -> np.ndarray:
     """D4RL's normalized score: 0 for a random policy and 100 for an expert.
 
     Args:
-        name: Dataset or task name containing one of ``halfcheetah``, ``hopper``,
-            ``walker2d``, or ``ant``, such as ``"d4rl/hopper-medium-v2"``.
+        name: A D4RL dataset, such as ``"d4rl/hopper-medium-v2"``, or the environment
+            of one, such as ``"gym/Hopper-v2"``.
         returns: Undiscounted episode returns.
 
     Returns:
         ``100 * (returns - random) / (expert - random)`` with D4RL's reference returns.
 
     Raises:
-        ValueError: If ``name`` names none of the four tasks.
+        ValueError: If ``name`` is neither a D4RL dataset nor the environment of one.
     """
-    task = next((t for t in RELEASE.tasks if t.name in name.lower()), None)
-    if task is None:
-        raise ValueError(f"No D4RL reference returns for {name!r}")
+    task = RELEASE.task(name)
     low, high = task.random_return, task.expert_return
     return 100 * (np.asarray(returns) - low) / (high - low)

@@ -79,6 +79,15 @@ def test_normalized_score_uses_d4rl_reference_returns(name, returns, expected):
     assert float(d4rl.normalized_score(name, returns)) == pytest.approx(expected)
 
 
-def test_normalized_score_rejects_unknown_tasks():
-    with pytest.raises(ValueError, match="reference returns"):
-        d4rl.normalized_score("d4rl/pen-human-v1", 1.0)
+@pytest.mark.parametrize(
+    "name", ["d4rl/pen-human-v1", "gymnasium/HalfCheetah-v5", "minari/hopper-expert-v0", "hopper"]
+)
+def test_normalized_score_rejects_other_datasets_and_environments(name):
+    with pytest.raises(ValueError, match="neither a D4RL dataset"):
+        d4rl.normalized_score(name, 1.0)
+
+
+def test_every_d4rl_dataset_has_its_task_returns():
+    for recipe in d4rl.RELEASE.recipes():
+        task = d4rl.RELEASE.task(recipe.name)
+        assert task.env == recipe.env and d4rl.RELEASE.task(recipe.env) is task
