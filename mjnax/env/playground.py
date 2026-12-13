@@ -156,31 +156,6 @@ def _acrobot_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
     return tolerance(distance, bounds=(0.0, mj_model.site_size[target, 0]), margin=margin)
 
 
-# Ball in cup
-
-
-def _ball_in_cup_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """The model's reference pose; Playground does not randomize it."""
-    return _init(phys, jnp.asarray(phys.mj_model.qpos0))
-
-
-def _ball_in_cup_obs(task: Any, data: Data) -> jax.Array:
-    """Positions and velocities."""
-    return jnp.concatenate([data.qpos, data.qvel])
-
-
-def _ball_in_cup_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """One while the ball is inside the cup."""
-    mj_model = task.mj_model
-    target_id = mj_model.site("target").id
-    target_size = mj_model.site_size[target_id, [0, 2]]
-    ball_size = mj_model.geom_size[mj_model.geom("ball").id, 0]
-    target = data.site_xpos[target_id, [0, 2]]
-    ball = data.xpos[mj_model.body("ball").id, [0, 2]]
-    inside = jnp.where(jnp.abs(target - ball) < target_size - ball_size, 1.0, 0.0)
-    return jnp.prod(inside, axis=-1)
-
-
 # Cartpole
 
 
@@ -227,39 +202,6 @@ def _cartpole_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
     small_control = (4 + small_control) / 5
     small_velocity = (1 + tolerance(data.qvel[1:], margin=5).min()) / 2
     return upright * centered * small_control * small_velocity
-
-
-# Cheetah
-
-
-def _cheetah_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Limited joints drawn uniformly, then 200 settling steps with the clock reset."""
-    mj_model = phys.mj_model
-    _, key1 = jrd.split(key, 2)
-    qpos = jnp.zeros(mj_model.nq)
-    qpos = qpos.at[3:].set(
-        jrd.uniform(
-            key1,
-            (mj_model.nq - 3,),
-            minval=mj_model.jnt_range[3:, 0],
-            maxval=mj_model.jnt_range[3:, 1],
-        )
-    )
-    data = phys.step(_init(phys, qpos), jnp.zeros(mj_model.nu), 200)
-    return phys.replace(data, time=jnp.asarray(0.0))
-
-
-def _cheetah_obs(task: Any, data: Data) -> jax.Array:
-    """Positions without the horizontal one, and velocities."""
-    return jnp.concatenate([data.qpos[1:], data.qvel])
-
-
-def _cheetah_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Linear tolerance of the forward speed above 10."""
-    speed = _sensor(task.mj_model, data, "torso_subtreelinvel")[0]
-    return tolerance(
-        speed, bounds=(10, float("inf")), margin=10, value_at_margin=0, sigmoid="linear"
-    )
 
 
 # Finger
@@ -348,73 +290,6 @@ def _finger_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
     if task.target_radius is None:
         return (_sensor(mj_model, data, "hinge_velocity")[0] <= -15.0).astype(float)
     return (_finger_target_distance(mj_model, data) <= 0.0).astype(float)
-
-
-# Fish
-
-_FISH_JOINTS = (
-    "tail1",
-    "tail_twist",
-    "tail2",
-    "finright_roll",
-    "finright_pitch",
-    "finleft_roll",
-    "finleft_pitch",
-)
-
-
-def _fish_joints(mj_model: structs.MjModel) -> np.ndarray:
-    """Position addresses of the fin and tail joints."""
-    return np.array([mj_model.jnt_qposadr[mj_model.joint(j).id] for j in _FISH_JOINTS])
-
-
-def _fish_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Random orientation and joint angles, and a target in a box above the floor."""
-    mj_model = phys.mj_model
-    _, key1, key2, key3 = jrd.split(key, 4)
-    joints = _fish_joints(mj_model)
-    qpos = jnp.zeros(mj_model.nq)
-    quat = jrd.normal(key1, (4,))
-    qpos = qpos.at[3:7].set(quat / jnp.linalg.norm(quat))
-    qpos = qpos.at[joints].set(jrd.uniform(key2, (len(joints),), minval=-0.2, maxval=0.2))
-    data = _init(phys, qpos)
-    low, high = jnp.array([-0.4, -0.4, 0.1]), jnp.array([0.4, 0.4, 0.3])
-    xyz = jrd.uniform(key3, (3,), minval=low, maxval=high)
-    mocap = mj_model.body("target").mocapid[0]
-    return phys.replace(data, mocap_pos=data.mocap_pos.at[mocap].set(xyz))
-
-
-def _fish_mouth_to_target(mj_model: structs.MjModel, data: Data) -> jax.Array:
-    """Target position relative to the mouth, in the mouth frame."""
-    mouth, target = mj_model.geom("mouth").id, mj_model.geom("target").id
-    return (data.geom_xpos[target] - data.geom_xpos[mouth]) @ data.geom_xmat[mouth]
-
-
-def _fish_obs(task: Any, data: Data) -> jax.Array:
-    """Uprightness, joint angles, target in the mouth frame, and velocities."""
-    mj_model = task.mj_model
-    upright = data.xmat[mj_model.body("torso").id, 2, 2]
-    return jnp.concatenate(
-        [
-            upright.reshape(1),
-            data.qpos[_fish_joints(mj_model)],
-            _fish_mouth_to_target(mj_model, data),
-            data.qvel,
-        ]
-    )
-
-
-def _fish_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Mostly the mouth reaching the target, partly staying upright."""
-    mj_model = task.mj_model
-    radii = mj_model.geom_size[[mj_model.geom("mouth").id, mj_model.geom("target").id], 0].sum()
-    in_target = tolerance(
-        jnp.linalg.norm(_fish_mouth_to_target(mj_model, data)),
-        bounds=(0, radii),
-        margin=2 * radii,
-    )
-    is_upright = 0.5 * (data.xmat[mj_model.body("torso").id, 2, 2] + 1)
-    return (7 * in_target + is_upright) / 8
 
 
 # Hopper
@@ -510,64 +385,6 @@ def _humanoid_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
     return stand_reward * move_reward * small_control
 
 
-# Pendulum
-
-
-def _pendulum_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Hinge angle drawn uniformly from ``[0, pi]``."""
-    mj_model = phys.mj_model
-    _, key1 = jrd.split(key)
-    qpos = jnp.zeros(mj_model.nq)
-    hinge = mj_model.jnt_qposadr[mj_model.joint("hinge").id]
-    return _init(phys, qpos.at[hinge].set(jrd.uniform(key1) * jnp.pi))
-
-
-def _pendulum_obs(task: Any, data: Data) -> jax.Array:
-    """Pole orientation and angular velocity."""
-    mj_model = task.mj_model
-    pole = mj_model.body("pole").id
-    velocity = data.qvel[mj_model.jnt_dofadr[mj_model.joint("hinge").id]]
-    orientation = jnp.array([data.xmat[pole, 0, 2], data.xmat[pole, 2, 2]])
-    return jnp.concatenate([orientation, velocity.reshape(1)])
-
-
-def _pendulum_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """One while the pole is within 8 degrees of upright."""
-    vertical = data.xmat[task.mj_model.body("pole").id, 2, 2]
-    return tolerance(vertical, (np.cos(np.deg2rad(8)), 1))
-
-
-# Point mass
-
-
-def _point_mass_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Positions drawn uniformly within the joint limits."""
-    mj_model = phys.mj_model
-    _, key1 = jrd.split(key, 2)
-    qpos = jrd.uniform(
-        key1, (mj_model.nq,), minval=mj_model.jnt_range[:, 0], maxval=mj_model.jnt_range[:, 1]
-    )
-    return _init(phys, qpos)
-
-
-def _point_mass_obs(task: Any, data: Data) -> jax.Array:
-    """Positions and velocities."""
-    return jnp.concatenate([data.qpos, data.qvel])
-
-
-def _point_mass_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Being at the target times small control."""
-    mj_model = task.mj_model
-    target, mass = mj_model.geom("target").id, mj_model.geom("pointmass").id
-    target_size = mj_model.geom_size[target, 0]
-    near_target = tolerance(
-        jnp.linalg.norm(data.geom_xpos[target] - data.geom_xpos[mass]),
-        bounds=(0, target_size),
-        margin=target_size,
-    )
-    return near_target * ((_small_control(act) + 4) / 5)
-
-
 # Reacher
 
 
@@ -617,85 +434,6 @@ def _reacher_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
     mj_model = task.mj_model
     radii = mj_model.geom_size[[mj_model.geom("target").id, mj_model.geom("finger").id], 0].sum()
     return tolerance(jnp.linalg.norm(_reacher_to_target(mj_model, data)), (0, radii))
-
-
-# Swimmer
-
-
-def _swimmer_text(n_links: int) -> str:
-    """Model text of a swimmer with ``n_links`` bodies, generated as Playground does."""
-    mjcf = ElementTree.fromstring(_text("swimmer.xml"))
-    head = mjcf.find("./worldbody/body")
-    assert head is not None
-    actuator = ElementTree.SubElement(mjcf, "actuator")
-    sensor = ElementTree.SubElement(mjcf, "sensor")
-    parent = head
-    for index in range(n_links - 1):
-        child = ElementTree.Element("body", name=f"segment_{index}")
-        child.set("pos", "0 .1 0")
-        ElementTree.SubElement(child, "geom", {"class": "visual", "name": f"visual_{index}"})
-        ElementTree.SubElement(child, "geom", {"class": "inertial", "name": f"inertial_{index}"})
-        child.append(ElementTree.Element("site", name=f"site_{index}"))
-        limit = 360.0 / n_links
-        child.append(
-            ElementTree.Element("joint", {"name": f"joint_{index}", "range": f"{-limit} {limit}"})
-        )
-        actuator.append(ElementTree.Element("motor", name=f"motor_{index}", joint=f"joint_{index}"))
-        sensor.append(
-            ElementTree.Element("velocimeter", name=f"velocimeter_{index}", site=f"site_{index}")
-        )
-        sensor.append(ElementTree.Element("gyro", name=f"gyro_{index}", site=f"site_{index}"))
-        parent.append(child)
-        parent = child
-    for camera in mjcf.findall("./worldbody/body/camera"):
-        if camera.get("mode") == "trackcom":
-            position = camera.get("pos", "").split(" ")
-            camera.set("pos", " ".join(str(float(x) * n_links / 6.0) for x in position))
-    return ElementTree.tostring(mjcf, encoding="unicode")
-
-
-def _swimmer_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Random root angle and joints, and a target near or far from the origin."""
-    mj_model = phys.mj_model
-    _, key1, key2, key3, key4 = jrd.split(key, 5)
-    nq = mj_model.nq
-    qpos = jnp.zeros(nq)
-    qpos = qpos.at[2].set(jrd.uniform(key1, (), minval=-jnp.pi, maxval=jnp.pi))
-    qpos = qpos.at[3:].set(
-        jrd.uniform(
-            key2, (nq - 3,), minval=mj_model.jnt_range[3:, 0], maxval=mj_model.jnt_range[3:, 1]
-        )
-    )
-    data = _init(phys, qpos)
-    target_box = jnp.where(jrd.bernoulli(key3, 0.2), 0.3, 2.0)
-    xy = jrd.uniform(key4, (2,), minval=-target_box, maxval=target_box)
-    mocap = mj_model.body("target").mocapid[0]
-    return phys.replace(data, mocap_pos=data.mocap_pos.at[mocap, :2].set(xy))
-
-
-def _swimmer_to_target(mj_model: structs.MjModel, data: Data) -> jax.Array:
-    """Planar vector from the nose to the target, in the head frame."""
-    target, nose = mj_model.geom("target").id, mj_model.geom("nose").id
-    to_target = data.geom_xpos[target] - data.geom_xpos[nose]
-    return (to_target @ data.xmat[mj_model.body("head").id])[:2]
-
-
-def _swimmer_obs(task: Any, data: Data) -> jax.Array:
-    """Joint angles, nose-to-target vector, and local body velocities."""
-    velocities = data.sensordata[12:].reshape((-1, 6))[:, [0, 1, 5]].ravel()
-    return jnp.concatenate([data.qpos[3:], _swimmer_to_target(task.mj_model, data), velocities])
-
-
-def _swimmer_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Long-tailed tolerance of the nose's distance to the target."""
-    mj_model = task.mj_model
-    target_size = mj_model.geom_size[mj_model.geom("target").id, 0]
-    return tolerance(
-        jnp.linalg.norm(_swimmer_to_target(mj_model, data)),
-        bounds=(0, target_size),
-        margin=5 * target_size,
-        sigmoid="long_tail",
-    )
 
 
 # Walker
@@ -870,24 +608,31 @@ class BallInCup:
         return _build(self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _ball_in_cup_reset(self, key, phys)
+        """The model's reference pose; Playground does not randomize it."""
+        return _init(phys, jnp.asarray(phys.mj_model.qpos0))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
         return act
 
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _ball_in_cup_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _ball_in_cup_reward(self, act, next_data)
-
     def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Terminate on a NaN in the state."""
         return _unstable(next_data)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Positions and velocities."""
+        return jnp.concatenate([data.qpos, data.qvel])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """One while the ball is inside the cup."""
+        mj_model = self.mj_model
+        target_id = mj_model.site("target").id
+        target_size = mj_model.site_size[target_id, [0, 2]]
+        ball_size = mj_model.geom_size[mj_model.geom("ball").id, 0]
+        target = next_data.site_xpos[target_id, [0, 2]]
+        ball = next_data.xpos[mj_model.body("ball").id, [0, 2]]
+        inside = jnp.where(jnp.abs(target - ball) < target_size - ball_size, 1.0, 0.0)
+        return jnp.prod(inside, axis=-1)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1138,24 +883,39 @@ class CheetahRun:
         return _build(self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _cheetah_reset(self, key, phys)
+        """Limited joints drawn uniformly, then 200 settling steps with the clock reset."""
+        mj_model = phys.mj_model
+        _, key1 = jrd.split(key, 2)
+        qpos = jnp.zeros(mj_model.nq)
+        qpos = qpos.at[3:].set(
+            jrd.uniform(
+                key1,
+                (mj_model.nq - 3,),
+                minval=mj_model.jnt_range[3:, 0],
+                maxval=mj_model.jnt_range[3:, 1],
+            )
+        )
+        data = phys.step(_init(phys, qpos), jnp.zeros(mj_model.nu), 200)
+        return phys.replace(data, time=jnp.asarray(0.0))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
         return act
 
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _cheetah_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _cheetah_reward(self, act, next_data)
-
     def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Terminate on a NaN in the state."""
         return _unstable(next_data)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Positions without the horizontal one, and velocities."""
+        return jnp.concatenate([data.qpos[1:], data.qvel])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Linear tolerance of the forward speed above 10."""
+        speed = _sensor(self.mj_model, next_data, "torso_subtreelinvel")[0]
+        return tolerance(
+            speed, bounds=(10, float("inf")), margin=10, value_at_margin=0, sigmoid="linear"
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1329,6 +1089,15 @@ class FishSwim:
     """
 
     name: ClassVar[str] = "playground/FishSwim"
+    joints: ClassVar[tuple[str, ...]] = (
+        "tail1",
+        "tail_twist",
+        "tail2",
+        "finright_roll",
+        "finright_pitch",
+        "finleft_roll",
+        "finleft_pitch",
+    )
     backend: Backend[Data] = _warp(naconmax=0, njmax=25)
     ctrl_dt: float = 0.04
     sim_dt: float = 0.002
@@ -1349,24 +1118,62 @@ class FishSwim:
         return _build(self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _fish_reset(self, key, phys)
+        """Random orientation and joint angles, and a target in a box above the floor."""
+        mj_model = phys.mj_model
+        _, key1, key2, key3 = jrd.split(key, 4)
+        joints = self._joint_addresses()
+        qpos = jnp.zeros(mj_model.nq)
+        quat = jrd.normal(key1, (4,))
+        qpos = qpos.at[3:7].set(quat / jnp.linalg.norm(quat))
+        qpos = qpos.at[joints].set(jrd.uniform(key2, (len(joints),), minval=-0.2, maxval=0.2))
+        data = _init(phys, qpos)
+        low, high = jnp.array([-0.4, -0.4, 0.1]), jnp.array([0.4, 0.4, 0.3])
+        xyz = jrd.uniform(key3, (3,), minval=low, maxval=high)
+        mocap = mj_model.body("target").mocapid[0]
+        return phys.replace(data, mocap_pos=data.mocap_pos.at[mocap].set(xyz))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
         return act
 
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _fish_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _fish_reward(self, act, next_data)
-
     def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Terminate on a NaN in the state."""
         return _unstable(next_data)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Uprightness, joint angles, target in the mouth frame, and velocities."""
+        upright = data.xmat[self.mj_model.body("torso").id, 2, 2]
+        return jnp.concatenate(
+            [
+                upright.reshape(1),
+                data.qpos[self._joint_addresses()],
+                self._mouth_to_target(data),
+                data.qvel,
+            ]
+        )
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Mostly the mouth reaching the target, partly staying upright."""
+        mj_model = self.mj_model
+        geoms = [mj_model.geom("mouth").id, mj_model.geom("target").id]
+        radii = mj_model.geom_size[geoms, 0].sum()
+        in_target = tolerance(
+            jnp.linalg.norm(self._mouth_to_target(next_data)),
+            bounds=(0, radii),
+            margin=2 * radii,
+        )
+        is_upright = 0.5 * (next_data.xmat[mj_model.body("torso").id, 2, 2] + 1)
+        return (7 * in_target + is_upright) / 8
+
+    def _joint_addresses(self) -> np.ndarray:
+        """Position addresses of the fin and tail joints."""
+        mj_model = self.mj_model
+        return np.array([mj_model.jnt_qposadr[mj_model.joint(j).id] for j in self.joints])
+
+    def _mouth_to_target(self, data: Data) -> jax.Array:
+        """Target position relative to the mouth, in the mouth frame."""
+        mouth, target = self.mj_model.geom("mouth").id, self.mj_model.geom("target").id
+        return (data.geom_xpos[target] - data.geom_xpos[mouth]) @ data.geom_xmat[mouth]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1666,24 +1473,33 @@ class PendulumSwingup:
         return _build(self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _pendulum_reset(self, key, phys)
+        """Hinge angle drawn uniformly from ``[0, pi]``."""
+        mj_model = phys.mj_model
+        _, key1 = jrd.split(key)
+        qpos = jnp.zeros(mj_model.nq)
+        hinge = mj_model.jnt_qposadr[mj_model.joint("hinge").id]
+        return _init(phys, qpos.at[hinge].set(jrd.uniform(key1) * jnp.pi))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
         return act
 
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _pendulum_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _pendulum_reward(self, act, next_data)
-
     def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Terminate on a NaN in the state."""
         return _unstable(next_data)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Pole orientation and angular velocity."""
+        mj_model = self.mj_model
+        pole = mj_model.body("pole").id
+        velocity = data.qvel[mj_model.jnt_dofadr[mj_model.joint("hinge").id]]
+        orientation = jnp.array([data.xmat[pole, 0, 2], data.xmat[pole, 2, 2]])
+        return jnp.concatenate([orientation, velocity.reshape(1)])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """One while the pole is within 8 degrees of upright."""
+        vertical = next_data.xmat[self.mj_model.body("pole").id, 2, 2]
+        return tolerance(vertical, (np.cos(np.deg2rad(8)), 1))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1718,24 +1534,35 @@ class PointMass:
         return _build(self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _point_mass_reset(self, key, phys)
+        """Positions drawn uniformly within the joint limits."""
+        mj_model = phys.mj_model
+        _, key1 = jrd.split(key, 2)
+        low, high = mj_model.jnt_range[:, 0], mj_model.jnt_range[:, 1]
+        return _init(phys, jrd.uniform(key1, (mj_model.nq,), minval=low, maxval=high))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
         return act
 
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _point_mass_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _point_mass_reward(self, act, next_data)
-
     def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Terminate on a NaN in the state."""
         return _unstable(next_data)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Positions and velocities."""
+        return jnp.concatenate([data.qpos, data.qvel])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Being at the target times small control."""
+        mj_model = self.mj_model
+        target, mass = mj_model.geom("target").id, mj_model.geom("pointmass").id
+        target_size = mj_model.geom_size[target, 0]
+        near_target = tolerance(
+            jnp.linalg.norm(next_data.geom_xpos[target] - next_data.geom_xpos[mass]),
+            bounds=(0, target_size),
+            margin=target_size,
+        )
+        return near_target * ((_small_control(act) + 4) / 5)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1865,7 +1692,7 @@ class SwimmerSwimmer6:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """Playground's model at ``sim_dt``."""
-        return _compile(_swimmer_text(self.n_links), self.sim_dt)
+        return _compile(self._model_text(), self.sim_dt)
 
     @property
     def frame_skip(self) -> int:
@@ -1877,24 +1704,83 @@ class SwimmerSwimmer6:
         return _build(self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _swimmer_reset(self, key, phys)
+        """Random root angle and joints, and a target near or far from the origin."""
+        mj_model = phys.mj_model
+        _, key1, key2, key3, key4 = jrd.split(key, 5)
+        nq = mj_model.nq
+        low, high = mj_model.jnt_range[3:, 0], mj_model.jnt_range[3:, 1]
+        qpos = jnp.zeros(nq)
+        qpos = qpos.at[2].set(jrd.uniform(key1, (), minval=-jnp.pi, maxval=jnp.pi))
+        qpos = qpos.at[3:].set(jrd.uniform(key2, (nq - 3,), minval=low, maxval=high))
+        data = _init(phys, qpos)
+        target_box = jnp.where(jrd.bernoulli(key3, 0.2), 0.3, 2.0)
+        xy = jrd.uniform(key4, (2,), minval=-target_box, maxval=target_box)
+        mocap = mj_model.body("target").mocapid[0]
+        return phys.replace(data, mocap_pos=data.mocap_pos.at[mocap, :2].set(xy))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
         return act
 
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _swimmer_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _swimmer_reward(self, act, next_data)
-
     def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Terminate on a NaN in the state."""
         return _unstable(next_data)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Joint angles, nose-to-target vector, and local body velocities."""
+        velocities = data.sensordata[12:].reshape((-1, 6))[:, [0, 1, 5]].ravel()
+        return jnp.concatenate([data.qpos[3:], self._to_target(data), velocities])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Long-tailed tolerance of the nose's distance to the target."""
+        target_size = self.mj_model.geom_size[self.mj_model.geom("target").id, 0]
+        return tolerance(
+            jnp.linalg.norm(self._to_target(next_data)),
+            bounds=(0, target_size),
+            margin=5 * target_size,
+            sigmoid="long_tail",
+        )
+
+    def _to_target(self, data: Data) -> jax.Array:
+        """Planar vector from the nose to the target, in the head frame."""
+        mj_model = self.mj_model
+        target, nose = mj_model.geom("target").id, mj_model.geom("nose").id
+        to_target = data.geom_xpos[target] - data.geom_xpos[nose]
+        return (to_target @ data.xmat[mj_model.body("head").id])[:2]
+
+    def _model_text(self) -> str:
+        """Model text with ``n_links`` bodies, generated as Playground does."""
+        mjcf = ElementTree.fromstring(_text("swimmer.xml"))
+        head = mjcf.find("./worldbody/body")
+        assert head is not None
+        actuator = ElementTree.SubElement(mjcf, "actuator")
+        sensor = ElementTree.SubElement(mjcf, "sensor")
+        parent = head
+        for index in range(self.n_links - 1):
+            site, joint = f"site_{index}", f"joint_{index}"
+            child = ElementTree.Element("body", name=f"segment_{index}")
+            child.set("pos", "0 .1 0")
+            ElementTree.SubElement(child, "geom", {"class": "visual", "name": f"visual_{index}"})
+            ElementTree.SubElement(
+                child, "geom", {"class": "inertial", "name": f"inertial_{index}"}
+            )
+            child.append(ElementTree.Element("site", name=site))
+            limit = 360.0 / self.n_links
+            child.append(
+                ElementTree.Element("joint", {"name": joint, "range": f"{-limit} {limit}"})
+            )
+            actuator.append(ElementTree.Element("motor", name=f"motor_{index}", joint=joint))
+            sensor.append(
+                ElementTree.Element("velocimeter", name=f"velocimeter_{index}", site=site)
+            )
+            sensor.append(ElementTree.Element("gyro", name=f"gyro_{index}", site=site))
+            parent.append(child)
+            parent = child
+        for camera in mjcf.findall("./worldbody/body/camera"):
+            if camera.get("mode") == "trackcom":
+                position = camera.get("pos", "").split(" ")
+                camera.set("pos", " ".join(str(float(x) * self.n_links / 6.0) for x in position))
+        return ElementTree.tostring(mjcf, encoding="unicode")
 
 
 @dataclasses.dataclass(frozen=True)
