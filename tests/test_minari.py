@@ -43,7 +43,7 @@ def test_mujoco_concatenates_episodes_in_order(tmp_path):
     dataset = recipe.load(tmp_path / "cache")
     assert (tmp_path / "cache" / "minari" / "hopper-expert-v0.hdf5").exists()
     assert len(dataset) == sum(LENGTHS) and dataset.env == "gymnasium/Hopper-v5"
-    assert dataset.env_kwargs == {"engine": "3.1.6"} and dataset.qpos is None
+    assert dataset.env_kwargs == {"engine": "3.1.6"}
     data = dataset.data
     episode = np.repeat(np.arange(len(LENGTHS)), LENGTHS)
     step = np.concatenate([np.arange(n) for n in LENGTHS])
@@ -53,7 +53,9 @@ def test_mujoco_concatenates_episodes_in_order(tmp_path):
     np.testing.assert_array_equal(data.act[:, 0], episode)
     np.testing.assert_array_equal(data.rew, 1000 * episode + step)
     assert data.obs.dtype == np.float64 and data.act.dtype == np.float32
-    last = np.cumsum(LENGTHS) - 1
+    ends = np.cumsum(LENGTHS)
+    np.testing.assert_array_equal(dataset.traj, np.stack([ends - LENGTHS, ends], axis=1))
+    last = ends - 1
     np.testing.assert_array_equal(np.flatnonzero(data.term | data.trun), last)
     np.testing.assert_array_equal(np.flatnonzero(data.term), last[1::2])
 

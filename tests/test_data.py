@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import subprocess
+import sys
+from typing import cast
 
 import jax
 import numpy as np
@@ -10,6 +14,7 @@ import pytest
 
 import mjnax.data
 from mjnax.data import Dataset, Transitions, fetch
+from mjnax.env import gymnasium
 
 
 def _transitions(n: int) -> Transitions:
@@ -31,6 +36,44 @@ def test_dataset_counts_transitions_and_moves_to_device():
     device = jax.device_put(dataset.data)
     assert isinstance(device.obs, jax.Array)
     np.testing.assert_array_equal(device.nobs, dataset.data.nobs)
+
+
+def test_dataset_makes_its_recorded_environment():
+    dataset = Dataset(
+        name="test/set",
+        env="gymnasium/Hopper-v5",
+        data=_transitions(5),
+        env_kwargs={"ctrl_cost_weight": 0.5, "frame_skip": 2},
+    )
+    task = cast(gymnasium.Hopper, dataset.make().task)
+    assert (task.ctrl_cost_weight, task.frame_skip) == (0.5, 2)
+    task = cast(gymnasium.Hopper, dataset.make(frame_skip=3).task)
+    assert (task.ctrl_cost_weight, task.frame_skip) == (0.5, 3)
+    assert dataset.env_kwargs == {"ctrl_cost_weight": 0.5, "frame_skip": 2}
+
+
+@pytest.mark.parametrize(
+    ("term", "trun", "expected"),
+    [
+        ([0, 1, 0, 0, 0, 1], [0, 0, 0, 1, 0, 0], [[0, 2], [2, 4], [4, 6]]),
+        ([0, 0, 1, 0, 0, 0], [0, 0, 0, 0, 0, 0], [[0, 3], [3, 6]]),
+        ([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [[0, 6]]),
+        ([], [], np.zeros((0, 2), int)),
+    ],
+)
+def test_traj_ranges_end_after_flags_and_at_the_last_transition(term, trun, expected):
+    n = len(term)
+    data = dataclasses.replace(
+        _transitions(n), term=np.array(term, bool), trun=np.array(trun, bool)
+    )
+    traj = Dataset(name="test/set", env="mjnax/Pendulum-v0", data=data).traj
+    np.testing.assert_array_equal(traj, np.array(expected).reshape(-1, 2))
+    assert traj.shape[1] == 2 and not traj.flags.writeable
+
+
+def test_importing_data_leaves_environments_unloaded():
+    code = "import sys, mjnax.data; assert 'mjnax.env' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_transitions_slice_as_a_pytree():

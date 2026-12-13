@@ -20,9 +20,8 @@ The files carry properties of their own:
 * In ``ant/expert-v0``, the first observation of every episode after the first
   repeats the last observation of the previous episode instead of the reset
   observation; the following transitions are recorded correctly.
-* The files store no simulator states, so ``qpos`` and ``qvel`` are ``None``. Episode
-  ``i`` was reset with seed ``123 + i``, except in ``ant/expert-v0``, where only the
-  first episode was seeded, with ``12345``.
+* Episode ``i`` was reset with seed ``123 + i``, except in ``ant/expert-v0``, where
+  only the first episode was seeded, with ``12345``.
 """
 
 from __future__ import annotations
