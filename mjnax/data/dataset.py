@@ -8,10 +8,13 @@ import os
 import tempfile
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from chex import dataclass
+
+if TYPE_CHECKING:
+    from mjnax.env import Env
 
 
 @dataclass
@@ -40,8 +43,7 @@ class Dataset[O]:
     """A named dataset of transitions recorded on a registered environment.
 
     Arrays stay on the host; ``jax.device_put(dataset.data)`` moves them to a device.
-    ``mjnax.env.make(dataset.env, **dataset.env_kwargs)`` builds the environment the
-    transitions were recorded on.
+    ``dataset.make()`` builds the environment the transitions were recorded on.
 
     Attributes:
         name: Qualified dataset name, such as ``"d4rl/hopper-medium-v2"``.
@@ -58,6 +60,20 @@ class Dataset[O]:
     def __len__(self) -> int:
         """Number of transitions."""
         return len(self.data.rew)
+
+    def make(self, **overrides: Any) -> Env[Any, Any, Any]:
+        """Build the environment the transitions were recorded on.
+
+        Args:
+            **overrides: Settings that replace or extend ``env_kwargs``, such as
+                ``engine=None`` where the recording engine is not shipped.
+
+        Returns:
+            ``mjnax.env.make(env, **(env_kwargs | overrides))``.
+        """
+        import mjnax.env
+
+        return mjnax.env.make(self.env, **(self.env_kwargs | overrides))
 
 
 def cache_dir() -> Path:

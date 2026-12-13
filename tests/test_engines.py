@@ -18,6 +18,7 @@ import jax.random as jrd
 import numpy as np
 import pytest
 
+import mjnax.data
 import mjnax.env
 from mjnax.env import physics
 from mjnax.env.env import Box
@@ -91,6 +92,20 @@ def test_engine_steps_batches_like_single_worlds():
         for i in range(3):
             single, _ = env.step(keys[i], acts[i], env.init(keys[i]))
             np.testing.assert_array_equal(batch.nobs[i], single.nobs)
+
+
+def test_dataset_makes_its_recording_engine():
+    empty = np.zeros(0)
+    data = mjnax.data.Transitions(
+        obs=empty, act=empty, nobs=empty, rew=empty, term=empty, trun=empty
+    )
+    dataset = mjnax.data.Dataset(
+        name="test/set", env="gymnasium/Hopper-v5", data=data, env_kwargs={"engine": "3.1.6"}
+    )
+    phys = dataset.make().physics
+    assert isinstance(phys, physics.Mujoco)
+    assert phys.engine is not None and phys.engine.version == "3.1.6"
+    assert isinstance(dataset.make(engine=None).physics, physics.Mjx)
 
 
 def test_engine_selects_the_mujoco_backend():
