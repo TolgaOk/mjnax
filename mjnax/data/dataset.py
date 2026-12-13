@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import os
 import tempfile
@@ -43,7 +44,8 @@ class Dataset[O]:
     """A named dataset of transitions recorded on a registered environment.
 
     Arrays stay on the host; ``jax.device_put(dataset.data)`` moves them to a device.
-    ``dataset.make()`` builds the environment the transitions were recorded on.
+    ``dataset.make()`` builds the environment the transitions were recorded on, and
+    ``dataset.traj`` indexes its trajectories.
 
     Attributes:
         name: Qualified dataset name, such as ``"d4rl/hopper-medium-v2"``.
@@ -60,6 +62,21 @@ class Dataset[O]:
     def __len__(self) -> int:
         """Number of transitions."""
         return len(self.data.rew)
+
+    @functools.cached_property
+    def traj(self) -> np.ndarray:
+        """Index ranges ``[start, end)`` of the trajectories, ``(E, 2)``, read-only.
+
+        A trajectory ends after every terminated or truncated transition; transitions
+        after the last such flag form a final trajectory.
+        """
+        done = np.asarray(self.data.term | self.data.trun)
+        ends = np.flatnonzero(done) + 1
+        if len(done) and not done[-1]:
+            ends = np.append(ends, len(done))
+        traj = np.stack([np.concatenate([[0], ends])[:-1], ends], axis=1)
+        traj.flags.writeable = False
+        return traj
 
     def make(self, **overrides: Any) -> Env[Any, Any, Any]:
         """Build the environment the transitions were recorded on.
