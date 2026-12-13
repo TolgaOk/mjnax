@@ -43,8 +43,6 @@ def test_locomotion_reads_every_field(tmp_path):
         np.testing.assert_array_equal(dataset.data.nobs, f["next_observations"][:])
         np.testing.assert_array_equal(dataset.data.act, f["actions"][:])
         np.testing.assert_array_equal(dataset.data.rew, f["rewards"][:])
-        np.testing.assert_array_equal(dataset.qpos, f["infos/qpos"][:])
-        np.testing.assert_array_equal(dataset.qvel, f["infos/qvel"][:])
     assert dataset.data.term.dtype == bool and dataset.data.term.tolist() == [0, 0, 1, 0, 0, 0]
     assert dataset.data.trun.tolist() == [0, 0, 0, 0, 0, 1]
 

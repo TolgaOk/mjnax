@@ -48,16 +48,12 @@ class Dataset[O]:
         env: Registered environment the transitions were recorded on.
         data: The transitions.
         env_kwargs: Settings of ``env`` used in the recording, such as the MuJoCo engine.
-        qpos: Generalized positions before each step, ``(N, nq)``, if recorded.
-        qvel: Generalized velocities before each step, ``(N, nv)``, if recorded.
     """
 
     name: str
     env: str
     data: Transitions[O]
     env_kwargs: dict[str, Any] = dataclasses.field(default_factory=dict)
-    qpos: np.ndarray | None = None
-    qvel: np.ndarray | None = None
 
     def __len__(self) -> int:
         """Number of transitions."""

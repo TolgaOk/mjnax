@@ -9,6 +9,7 @@ one physics step behind the generalized positions.
 
 from __future__ import annotations
 
+import h5py
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -25,10 +26,11 @@ COUNT = 500
 @pytest.mark.parametrize("task", ["halfcheetah", "hopper", "walker2d", "ant"])
 def test_medium_dataset_replays_on_mujoco(task):
     dataset = mjnax.data.load(f"d4rl/{task}-medium-v2")
-    assert dataset.qpos is not None and dataset.qvel is not None
+    with h5py.File(mjnax.data.cache_dir() / "d4rl" / f"{task}_medium-v2.hdf5", "r") as f:
+        qpos, qvel = f["infos/qpos"][:], f["infos/qvel"][:]
     data = dataset.data
     done = data.term | data.trun
-    restorable = np.abs(dataset.qvel).max(1) < 10
+    restorable = np.abs(qvel).max(1) < 10
     starts = np.flatnonzero(restorable[:-1] & ~done[:-1])
     starts = np.sort(np.random.default_rng(0).choice(starts, COUNT, replace=False))
     with jax.enable_x64(True):
@@ -47,8 +49,8 @@ def test_medium_dataset_replays_on_mujoco(task):
             )
 
         inputs = (
-            dataset.qpos[starts],
-            dataset.qvel[starts],
+            qpos[starts],
+            qvel[starts],
             data.act[starts],
             data.act[starts + 1],
         )

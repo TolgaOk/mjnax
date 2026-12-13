@@ -8,10 +8,8 @@ Windows. On Linux x86_64 that environment reproduces mujoco-py's observations bi
 bit; other platforms match to about 1e-15 per step. Files are downloaded once and
 pinned by SHA-256.
 
-The files carry three properties of their own: Hopper and Walker2d record velocities
-clipped to ``[-10, 10]`` like their observations, so states with a clipped velocity
-cannot be restored exactly; positions are rounded to float32; and Ant's contact
-force observations are zero, as mujoco-py 2.1 never computed them.
+The files carry two properties of their own: observations are rounded to float32,
+and Ant's contact force observations are zero, as mujoco-py 2.1 never computed them.
 """
 
 from __future__ import annotations
@@ -104,15 +102,7 @@ class Locomotion:
                 term=f["terminals"][:].astype(bool),
                 trun=f["timeouts"][:].astype(bool),
             )
-            qpos, qvel = f["infos/qpos"][:], f["infos/qvel"][:]
-        return Dataset(
-            name=self.name,
-            env=self.env,
-            data=data,
-            env_kwargs={"engine": ENGINE},
-            qpos=qpos,
-            qvel=qvel,
-        )
+        return Dataset(name=self.name, env=self.env, data=data, env_kwargs={"engine": ENGINE})
 
 
 def normalized_score(name: str, returns: np.ndarray | float) -> np.ndarray:
