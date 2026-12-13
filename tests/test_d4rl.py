@@ -37,6 +37,7 @@ def test_locomotion_reads_every_field(tmp_path):
     dataset = recipe.load(tmp_path / "cache")
     assert (tmp_path / "cache" / "d4rl" / "hopper_medium-v2.hdf5").exists()
     assert len(dataset) == 6 and dataset.env == "gym/Hopper-v2"
+    assert dataset.env_kwargs == {"engine": "2.1.0"}
     with h5py.File(source, "r") as f:
         np.testing.assert_array_equal(dataset.data.obs, f["observations"][:])
         np.testing.assert_array_equal(dataset.data.nobs, f["next_observations"][:])

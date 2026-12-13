@@ -27,7 +27,7 @@ def _transitions(n: int) -> Transitions:
 
 def test_dataset_counts_transitions_and_moves_to_device():
     dataset = Dataset(name="test/set", env="mjnax/Pendulum-v0", data=_transitions(5))
-    assert len(dataset) == 5
+    assert len(dataset) == 5 and dataset.env_kwargs == {}
     device = jax.device_put(dataset.data)
     assert isinstance(device.obs, jax.Array)
     np.testing.assert_array_equal(device.nobs, dataset.data.nobs)

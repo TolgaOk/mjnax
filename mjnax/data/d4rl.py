@@ -2,8 +2,11 @@
 
 The ``gym_mujoco_v2`` files of D4RL hold one million or more transitions each,
 collected on gym 0.23.1's v2 environments with mujoco-py 2.1.2.14 and MuJoCo 2.1.0;
-each pairs with the matching ``gym/<Task>-v2`` environment. Files are downloaded once
-and pinned by SHA-256.
+each pairs with the matching ``gym/<Task>-v2`` environment on the MuJoCo 2.1.0 engine,
+``env_kwargs={"engine": "2.1.0"}``, which needs the ``engines`` extra on Linux x86_64 or
+Windows. On Linux x86_64 that environment reproduces mujoco-py's observations bit for
+bit; other platforms match to about 1e-15 per step. Files are downloaded once and
+pinned by SHA-256.
 
 The files carry three properties of their own: Hopper and Walker2d record velocities
 clipped to ``[-10, 10]`` like their observations, so states with a clipped velocity
@@ -21,6 +24,7 @@ import numpy as np
 
 from mjnax.data.dataset import Dataset, Transitions, fetch
 
+ENGINE = "2.1.0"
 URL = "http://rail.eecs.berkeley.edu/datasets/offline_rl/gym_mujoco_v2/"
 TASKS = {"halfcheetah": "HalfCheetah", "hopper": "Hopper", "walker2d": "Walker2d", "ant": "Ant"}
 REFERENCE_RETURNS = {
@@ -101,7 +105,14 @@ class Locomotion:
                 trun=f["timeouts"][:].astype(bool),
             )
             qpos, qvel = f["infos/qpos"][:], f["infos/qvel"][:]
-        return Dataset(name=self.name, env=self.env, data=data, qpos=qpos, qvel=qvel)
+        return Dataset(
+            name=self.name,
+            env=self.env,
+            data=data,
+            env_kwargs={"engine": ENGINE},
+            qpos=qpos,
+            qvel=qvel,
+        )
 
 
 def normalized_score(name: str, returns: np.ndarray | float) -> np.ndarray:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Protocol
 
-from mjnax.data import d4rl
+from mjnax.data import d4rl, minari
 from mjnax.data.dataset import Dataset, cache_dir
 
 
@@ -18,7 +18,7 @@ class Recipe(Protocol):
     def load(self, root: Path) -> Dataset[Any]: ...
 
 
-RECIPES: tuple[Recipe, ...] = d4rl.RECIPES
+RECIPES: tuple[Recipe, ...] = d4rl.RECIPES + minari.RECIPES
 _REGISTRY: dict[str, Recipe] = {recipe.name: recipe for recipe in RECIPES}
 
 
