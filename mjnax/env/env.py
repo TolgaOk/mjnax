@@ -129,7 +129,6 @@ class Env[Data, Obs, Act]:
 
     Public dataclasses:
         State: Physics data of one world.
-        Step: One transition.
 
     Public methods:
         init: Create the state of one world.
@@ -153,22 +152,6 @@ class Env[Data, Obs, Act]:
 
         data: D
 
-    @dataclass
-    class Step[O]:
-        """One transition.
-
-        Attributes:
-            nobs: Observation after the step.
-            rew: Reward of the step.
-            term: Whether the episode terminated.
-            trun: Whether the environment truncated the episode; always ``False``.
-        """
-
-        nobs: O
-        rew: jax.Array
-        term: jax.Array
-        trun: jax.Array
-
     def init(self, key: jax.Array) -> Env.State[Data]:
         """Create the state of one world at a reset."""
         return self.State(data=self.task.reset(key, self.physics))
@@ -179,19 +162,25 @@ class Env[Data, Obs, Act]:
         return self.task.obs(data), dataclasses.replace(state, data=data)
 
     def step(
-        self, key: jax.Array, act: Act, state: Env.State[Data]
-    ) -> tuple[Env.Step[Obs], Env.State[Data]]:
-        """Advance one control step under an action matching ``spec.act``."""
+        self, key: jax.Array, state: Env.State[Data], act: Act
+    ) -> tuple[Obs, Env.State[Data], jax.Array, jax.Array, jax.Array]:
+        """Advance one control step under an action matching ``spec.act``.
+
+        Returns:
+            The observation after the step, the next state, the reward, whether the
+            episode terminated, and whether the environment truncated it, which is
+            always ``False``.
+        """
         act = jax.tree.map(jnp.asarray, act)
         check_space(act, self.spec.act)
         data = self.physics.step(state.data, self.task.ctrl(act), self.task.frame_skip)
-        step = self.Step(
-            nobs=self.task.obs(data),
-            rew=self.task.reward(state.data, act, data),
-            term=jnp.asarray(self.task.term(state.data, act, data), dtype=jnp.bool_),
-            trun=jnp.bool_(False),
+        return (
+            self.task.obs(data),
+            dataclasses.replace(state, data=data),
+            self.task.reward(state.data, act, data),
+            jnp.asarray(self.task.term(state.data, act, data), dtype=jnp.bool_),
+            jnp.bool_(False),
         )
-        return step, dataclasses.replace(state, data=data)
 
     def where(
         self, done: jax.Array, reset_state: Env.State[Data], state: Env.State[Data]

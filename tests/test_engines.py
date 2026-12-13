@@ -98,10 +98,10 @@ def test_engine_steps_batches_like_single_worlds():
         keys = jrd.split(jrd.PRNGKey(0), 3)
         shape = cast(Box, env.spec.act).shape
         acts = jrd.uniform(jrd.PRNGKey(1), (3, *shape), minval=-1, maxval=1)
-        batch, _ = jax.jit(jax.vmap(env.step))(keys, acts, jax.vmap(env.init)(keys))
+        batch, *_ = jax.jit(jax.vmap(env.step))(keys, jax.vmap(env.init)(keys), acts)
         for i in range(3):
-            single, _ = env.step(keys[i], acts[i], env.init(keys[i]))
-            np.testing.assert_array_equal(batch.nobs[i], single.nobs)
+            single, *_ = env.step(keys[i], env.init(keys[i]), acts[i])
+            np.testing.assert_array_equal(batch[i], single)
 
 
 def test_dataset_makes_its_recording_engine():

@@ -184,9 +184,9 @@ def test_task_runs_on_backends(name, backend):
     keys = jax.random.split(jax.random.key(0), 4)
     state = jax.vmap(env.init)(keys)
     act = jnp.zeros((4, *cast(Box, env.spec.act).shape))
-    transition, _ = jax.jit(jax.vmap(env.step))(keys, act, state)
-    assert transition.nobs.shape == (4, *cast(Box, env.spec.obs).shape)
-    assert np.isfinite(np.asarray(transition.nobs)).all()
+    obs, *_ = jax.jit(jax.vmap(env.step))(keys, state, act)
+    assert obs.shape == (4, *cast(Box, env.spec.obs).shape)
+    assert np.isfinite(np.asarray(obs)).all()
 
 
 @pytest.mark.parametrize("backend", [physics.Mjx, WARP])
@@ -201,10 +201,8 @@ def test_mujoco_only_tasks_run_on_mujoco():
         env = _make(name)
         assert isinstance(env.physics, physics.Mujoco)
         key = jax.random.key(0)
-        transition, _ = jax.jit(env.step)(
-            key, jnp.zeros(cast(Box, env.spec.act).shape), env.init(key)
-        )
-        assert np.isfinite(np.asarray(transition.nobs)).all()
+        obs, *_ = jax.jit(env.step)(key, env.init(key), jnp.zeros(cast(Box, env.spec.act).shape))
+        assert np.isfinite(np.asarray(obs)).all()
 
 
 def test_rk4_free_joints_need_mujoco_210_from_mujoco_4(monkeypatch):
