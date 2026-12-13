@@ -8,6 +8,7 @@ import os
 import tempfile
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from chex import dataclass
@@ -39,11 +40,14 @@ class Dataset[O]:
     """A named dataset of transitions recorded on a registered environment.
 
     Arrays stay on the host; ``jax.device_put(dataset.data)`` moves them to a device.
+    ``mjnax.env.make(dataset.env, **dataset.env_kwargs)`` builds the environment the
+    transitions were recorded on.
 
     Attributes:
         name: Qualified dataset name, such as ``"d4rl/hopper-medium-v2"``.
         env: Registered environment the transitions were recorded on.
         data: The transitions.
+        env_kwargs: Settings of ``env`` used in the recording, such as the MuJoCo engine.
         qpos: Generalized positions before each step, ``(N, nq)``, if recorded.
         qvel: Generalized velocities before each step, ``(N, nv)``, if recorded.
     """
@@ -51,6 +55,7 @@ class Dataset[O]:
     name: str
     env: str
     data: Transitions[O]
+    env_kwargs: dict[str, Any] = dataclasses.field(default_factory=dict)
     qpos: np.ndarray | None = None
     qvel: np.ndarray | None = None
 
