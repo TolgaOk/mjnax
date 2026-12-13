@@ -31,8 +31,12 @@ def _write(path, n=6, obs_dim=11, act_dim=3, nq=6, nv=6):
 def test_locomotion_reads_every_field(tmp_path):
     source = tmp_path / "hopper_medium-v2.hdf5"
     digest = _write(source)
-    recipe = d4rl.Locomotion(
-        name="d4rl/hopper-medium-v2", env="gym/Hopper-v2", url=source.as_uri(), sha256=digest
+    recipe = d4rl.Recipe(
+        name="d4rl/hopper-medium-v2",
+        env="gym/Hopper-v2",
+        url=source.as_uri(),
+        sha256=digest,
+        env_kwargs={"engine": "2.1.0"},
     )
     dataset = recipe.load(tmp_path / "cache")
     assert (tmp_path / "cache" / "d4rl" / "hopper_medium-v2.hdf5").exists()
@@ -50,14 +54,15 @@ def test_locomotion_reads_every_field(tmp_path):
 
 
 def test_registry_lists_every_locomotion_dataset_with_a_registered_env():
+    recipes = d4rl.RELEASE.recipes()
     assert [n for n in mjnax.data.names() if n.startswith("d4rl/")] == sorted(
-        r.name for r in d4rl.RECIPES
+        r.name for r in recipes
     )
-    assert len(d4rl.RECIPES) == 24
+    assert len(recipes) == 24
     envs = set(mjnax.env.names())
-    for recipe in d4rl.RECIPES:
-        assert recipe.env in envs
-        assert recipe.url.startswith(d4rl.URL) and len(recipe.sha256) == 64
+    for recipe in recipes:
+        assert recipe.env in envs and recipe.env_kwargs == {"engine": "2.1.0"}
+        assert recipe.url.startswith(d4rl.RELEASE.url) and len(recipe.sha256) == 64
 
 
 @pytest.mark.parametrize(
@@ -74,6 +79,15 @@ def test_normalized_score_uses_d4rl_reference_returns(name, returns, expected):
     assert float(d4rl.normalized_score(name, returns)) == pytest.approx(expected)
 
 
-def test_normalized_score_rejects_unknown_tasks():
-    with pytest.raises(ValueError, match="reference returns"):
-        d4rl.normalized_score("d4rl/pen-human-v1", 1.0)
+@pytest.mark.parametrize(
+    "name", ["d4rl/pen-human-v1", "gymnasium/HalfCheetah-v5", "minari/hopper-expert-v0", "hopper"]
+)
+def test_normalized_score_rejects_other_datasets_and_environments(name):
+    with pytest.raises(ValueError, match="neither a D4RL dataset"):
+        d4rl.normalized_score(name, 1.0)
+
+
+def test_every_d4rl_dataset_has_its_task_returns():
+    for recipe in d4rl.RELEASE.recipes():
+        task = d4rl.RELEASE.task(recipe.name)
+        assert task.env == recipe.env and d4rl.RELEASE.task(recipe.env) is task
