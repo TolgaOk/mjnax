@@ -40,6 +40,9 @@ DERIVED = (
     "xpos",
     "xmat",
     "xipos",
+    "xanchor",
+    "geom_xpos",
+    "geom_xmat",
     "site_xpos",
     "site_xmat",
     "subtree_com",
@@ -50,7 +53,9 @@ DERIVED = (
     "qfrc_constraint",
     "sensordata",
 )
-STATE = ("qpos", "qvel", "act", "ctrl", "time")
+STATE = ("qpos", "qvel", "act", "ctrl", "time", "mocap_pos", "mocap_quat")
+#: Rotation matrices of ``DERIVED`` that C MuJoCo stores flat.
+MATRICES = ("xmat", "geom_xmat", "site_xmat")
 #: Model fields that tasks read from the installed MuJoCo's compile, required to be
 #: identical in an engine's compile.
 ENGINE_CONSTANTS = (
@@ -60,6 +65,9 @@ ENGINE_CONSTANTS = (
     "na",
     "nbody",
     "nsite",
+    "njnt",
+    "ngeom",
+    "nmocap",
     "nsensordata",
     "qpos0",
     "actuator_ctrlrange",
@@ -82,9 +90,14 @@ class Data[N]:
         act: Actuator activations ``(na,)``.
         ctrl: Controls of the last step ``(nu,)``.
         time: Simulation time.
+        mocap_pos: Positions of mocap bodies ``(nmocap, 3)``.
+        mocap_quat: Orientations of mocap bodies ``(nmocap, 4)``.
         xpos: Body frame positions ``(nbody, 3)``.
         xmat: Body frame orientations ``(nbody, 3, 3)``.
         xipos: Body centers of mass ``(nbody, 3)``.
+        xanchor: Joint anchor positions ``(njnt, 3)``.
+        geom_xpos: Geom positions ``(ngeom, 3)``.
+        geom_xmat: Geom orientations ``(ngeom, 3, 3)``.
         site_xpos: Site positions ``(nsite, 3)``.
         site_xmat: Site orientations ``(nsite, 3, 3)``.
         subtree_com: Subtree centers of mass ``(nbody, 3)``.
@@ -103,9 +116,14 @@ class Data[N]:
     act: jax.Array
     ctrl: jax.Array
     time: jax.Array
+    mocap_pos: jax.Array
+    mocap_quat: jax.Array
     xpos: jax.Array
     xmat: jax.Array
     xipos: jax.Array
+    xanchor: jax.Array
+    geom_xpos: jax.Array
+    geom_xmat: jax.Array
     site_xpos: jax.Array
     site_xmat: jax.Array
     subtree_com: jax.Array
@@ -144,6 +162,21 @@ def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) 
     return jax.lax.fori_loop(0, nstep, lambda _, d: mjx.step(model, d), native)
 
 
+def _mjx_replace(data: Data[mjx.Data], state: dict[str, chex.Array]) -> Data[mjx.Data]:
+    """Write state fields into MJX data without recomputing derived quantities."""
+    native = data.native
+    values = {k: jnp.asarray(v, getattr(native, k).dtype) for k, v in state.items()}
+    return _mjx_view(native.replace(**values))
+
+
+def _state(
+    time: chex.Array | None, mocap_pos: chex.Array | None, mocap_quat: chex.Array | None
+) -> dict[str, chex.Array]:
+    """The given state fields by name."""
+    state = {"time": time, "mocap_pos": mocap_pos, "mocap_quat": mocap_quat}
+    return {name: value for name, value in state.items() if value is not None}
+
+
 def _mjx_view(native: mjx.Data) -> Data[mjx.Data]:
     """Expose MJX data of any implementation through the common view."""
     public = native.__dataclass_fields__
@@ -166,6 +199,7 @@ class Mjx:
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
+        replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
     """
 
@@ -201,6 +235,20 @@ class Mjx:
             native = mjx.rne_postconstraint(self.model, native)
         return _mjx_view(native)
 
+    def replace(
+        self,
+        data: Data[mjx.Data],
+        *,
+        time: chex.Array | None = None,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data[mjx.Data]:
+        """Write ``time``, ``mocap_pos: (nmocap, 3)``, or ``mocap_quat: (nmocap, 4)``.
+
+        Derived quantities keep their values until the next step.
+        """
+        return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
+
     def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
         """Take ``fresh`` if the scalar ``done`` is true, else ``data``."""
         return _mjx_view(data.native.where(done, fresh.native))
@@ -228,6 +276,7 @@ class MjxWarp:
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
+        replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
     """
 
@@ -272,6 +321,20 @@ class MjxWarp:
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         ctrl = jnp.asarray(ctrl, jnp.float32)
         return _mjx_view(_mjx_step(self.model, data.native, ctrl, nstep))
+
+    def replace(
+        self,
+        data: Data[mjx.Data],
+        *,
+        time: chex.Array | None = None,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data[mjx.Data]:
+        """Write ``time``, ``mocap_pos: (nmocap, 3)``, or ``mocap_quat: (nmocap, 4)``.
+
+        Derived quantities keep their values until the next step.
+        """
+        return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
 
     def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
         """Take ``fresh`` if the scalar ``done`` is true, else ``data``, keeping shared buffers."""
@@ -330,6 +393,7 @@ class Mujoco:
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
+        replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
 
     Raises:
@@ -372,8 +436,25 @@ class Mujoco:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         host_step = functools.partial(self._host_step, nstep=nstep)
-        state = (data.qpos, data.qvel, data.act, data.time, data.native)
-        return self._call(host_step, *state, ctrl)
+        state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
+        return self._call(host_step, *state, data.native, ctrl)
+
+    def replace(
+        self,
+        data: Data[jax.Array],
+        *,
+        time: chex.Array | None = None,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data[jax.Array]:
+        """Write ``time``, ``mocap_pos: (nmocap, 3)``, or ``mocap_quat: (nmocap, 4)``.
+
+        Derived quantities keep their values until the next step.
+        """
+        state = _state(time, mocap_pos, mocap_quat)
+        return dataclasses.replace(
+            data, **{k: jnp.asarray(v, getattr(data, k).dtype) for k, v in state.items()}
+        )
 
     def where(
         self, done: jax.Array, fresh: Data[jax.Array], data: Data[jax.Array]
@@ -402,8 +483,8 @@ class Mujoco:
         """Shapes of the bits of the data of one world at ``dtype``."""
         mj_data = structs.MjData(self.mj_model)
         fields = {name: np.asarray(getattr(mj_data, name)) for name in STATE + DERIVED}
-        fields["xmat"] = fields["xmat"].reshape(-1, 3, 3)
-        fields["site_xmat"] = fields["site_xmat"].reshape(-1, 3, 3)
+        for name in MATRICES:
+            fields[name] = fields[name].reshape(-1, 3, 3)
         words = np.dtype(dtype).itemsize // 4
         shapes: dict[str, Any] = {
             name: jax.ShapeDtypeStruct((*value.shape, words), np.uint32)
@@ -444,8 +525,8 @@ class Mujoco:
         fields: dict[str, Any] = {
             name: np.array(getattr(mj_data, name)) for name in STATE + DERIVED
         }
-        fields["xmat"] = fields["xmat"].reshape(-1, 3, 3)
-        fields["site_xmat"] = fields["site_xmat"].reshape(-1, 3, 3)
+        for name in MATRICES:
+            fields[name] = fields[name].reshape(-1, 3, 3)
         return Data(**fields, native=np.array(mj_data.qacc_warmstart))
 
     def _host_init(self, qpos: np.ndarray, qvel: np.ndarray) -> Data[np.ndarray]:
@@ -462,6 +543,8 @@ class Mujoco:
         qvel: np.ndarray,
         act: np.ndarray,
         time: np.ndarray,
+        mocap_pos: np.ndarray,
+        mocap_quat: np.ndarray,
         warmstart: np.ndarray,
         ctrl: np.ndarray,
         *,
@@ -473,6 +556,8 @@ class Mujoco:
             mj_data.qvel[:] = qvel
             mj_data.act[:] = act
             mj_data.time = float(time)
+            mj_data.mocap_pos[:] = mocap_pos
+            mj_data.mocap_quat[:] = mocap_quat
             mj_data.qacc_warmstart[:] = warmstart
             mj_data.ctrl[:] = ctrl
             self._advance(mj_data, nstep)

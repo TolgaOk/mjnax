@@ -20,6 +20,15 @@ class Physics[Data](Protocol):
     def mj_model(self) -> structs.MjModel: ...
     def init(self, qpos: chex.Array, qvel: chex.Array, /) -> Data: ...
     def step(self, data: Data, ctrl: chex.Array, nstep: int, /) -> Data: ...
+    def replace(
+        self,
+        data: Data,
+        /,
+        *,
+        time: chex.Array | None = None,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data: ...
     def where(self, done: jax.Array, fresh: Data, data: Data, /) -> Data: ...
 
 
@@ -104,6 +113,7 @@ class Env[Data, Obs, Act]:
 
         physics.init(qpos, qvel) -> data
         physics.step(data, control, nstep) -> data
+        physics.replace(data, *, time, mocap_pos, mocap_quat) -> data
         physics.where(done, fresh, data) -> data
         task.frame_skip
         task.reset(key, physics) -> data
