@@ -40,6 +40,21 @@ CONTACT_XML = """
 </mujoco>
 """
 
+MOCAP_XML = """
+<mujoco>
+  <worldbody>
+    <body name="target" mocap="true" pos="0.1 0.2 0.3">
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+    <body name="arm" pos="0 0 1">
+      <joint name="hinge" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator><motor joint="hinge"/></actuator>
+</mujoco>
+"""
+
 type Data = physics.Data[Any]
 type Named = dict[str, jax.Array]
 
@@ -138,6 +153,24 @@ def test_backend_init_checks_shapes(backend):
     phys = backend(physics.load(ASSET))
     with pytest.raises(AssertionError):
         phys.init(jnp.zeros(phys.mj_model.nq + 1), jnp.zeros(phys.mj_model.nv))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_replace_writes_state_that_the_next_steps_keep(backend):
+    phys = backend(structs.MjModel.from_xml_string(MOCAP_XML))
+    target = phys.mj_model.body("target").id
+    data = phys.init(jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv))
+    np.testing.assert_allclose(data.mocap_pos, [[0.1, 0.2, 0.3]], atol=1e-7)
+    moved = phys.replace(data, time=jnp.asarray(5.0), mocap_pos=jnp.array([[1.0, 2.0, 3.0]]))
+    np.testing.assert_allclose(moved.mocap_pos, [[1.0, 2.0, 3.0]])
+    np.testing.assert_allclose(moved.xpos[target], [0.1, 0.2, 0.3], atol=1e-7)
+    step = jax.jit(phys.step, static_argnums=2)
+    for _ in range(2):
+        moved = step(moved, jnp.zeros(phys.mj_model.nu), 1)
+        np.testing.assert_allclose(moved.xpos[target], [1.0, 2.0, 3.0], atol=1e-6)
+    assert np.isclose(float(moved.time), 5.0 + 2 * phys.mj_model.opt.timestep)
+    np.testing.assert_allclose(moved.xanchor[0], [0.0, 0.0, 1.0], atol=1e-6)
+    assert moved.geom_xmat.shape == (phys.mj_model.ngeom, 3, 3)
 
 
 def test_mjx_matches_mujoco_in_float64():
