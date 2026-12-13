@@ -152,8 +152,11 @@ def test_reset_distribution_matches_gym(name, scale, normal):
     np.testing.assert_allclose(qvel.mean(0), 0.0, atol=5 * scale / np.sqrt(count))
 
 
+MUJOCO_ONLY = {"gym/Ant-v2"}
+
+
 @pytest.mark.parametrize("backend", [physics.Mjx, WARP, physics.Mujoco])
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", [name for name in NAMES if name not in MUJOCO_ONLY])
 def test_task_runs_on_backends(name, backend):
     env = mjnax.env.make(name, backend=backend)
     keys = jax.random.split(jax.random.key(0), 4)
@@ -162,6 +165,24 @@ def test_task_runs_on_backends(name, backend):
     transition, _ = jax.jit(jax.vmap(env.step))(keys, act, state)
     assert transition.nobs.shape == (4, *cast(Box, env.spec.obs).shape)
     assert np.isfinite(np.asarray(transition.nobs)).all()
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+@pytest.mark.parametrize("name", sorted(MUJOCO_ONLY))
+def test_mujoco_only_tasks_reject_mjx_backends(name, backend):
+    with pytest.raises(ValueError, match="does not support"):
+        mjnax.env.make(name, backend=backend)
+
+
+def test_mujoco_only_tasks_run_on_mujoco():
+    for name in sorted(MUJOCO_ONLY):
+        env = mjnax.env.make(name)
+        assert isinstance(env.physics, physics.Mujoco)
+        key = jax.random.key(0)
+        transition, _ = jax.jit(env.step)(
+            key, jnp.zeros(cast(Box, env.spec.act).shape), env.init(key)
+        )
+        assert np.isfinite(np.asarray(transition.nobs)).all()
 
 
 def test_load_rejects_unequal_margins(tmp_path, monkeypatch):

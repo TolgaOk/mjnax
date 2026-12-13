@@ -398,9 +398,11 @@ class Ant:
     as in gym. Terminates when the state is not finite or the height leaves
     ``[0.2, 1]``.
 
+    Only the ``Mujoco`` backend is supported: both MJX implementations deviate from
+    C MuJoCo in some contact states, by up to 0.2 in observations after one step.
+
     Attributes:
-        backend: Physics backend constructor; ``None`` selects ``Mjx``, or ``Mujoco``
-            with an engine.
+        backend: Physics backend constructor.
         engine: MuJoCo release to step on gym's original model; only ``"2.1.0"``, which
             needs the ``engines`` extra and the ``Mujoco`` backend.
         frame_skip: Physics steps per control step.
@@ -408,7 +410,7 @@ class Ant:
 
     name: ClassVar[str] = "gym/Ant-v2"
     xml: ClassVar[str] = "ant.xml"
-    backend: Backend[Data] | None = None
+    backend: Backend[Data] = physics.Mujoco
     engine: str | None = None
     frame_skip: int = 5
 
@@ -418,8 +420,18 @@ class Ant:
         return load(self.xml)
 
     def build(self) -> GymEnv:
-        """Compose the task with its backend."""
-        return _env(self.name, self, _physics(self))
+        """Compose the task with its backend.
+
+        Raises:
+            ValueError: If the backend is not ``Mujoco``.
+        """
+        phys = _physics(self)
+        if not isinstance(phys, physics.Mujoco):
+            raise ValueError(
+                f"{self.name} does not support the {type(phys).__name__} backend: MJX "
+                "contacts deviate from C MuJoCo in some states"
+            )
+        return _env(self.name, self, phys)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb positions uniformly and velocities normally by ``0.1``."""
