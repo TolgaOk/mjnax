@@ -220,23 +220,22 @@ def _finger_model(task: Any) -> structs.MjModel:
     return _compile_spec(spec, task.sim_dt)
 
 
-def _finger_qpos(key: jax.Array, mj_model: structs.MjModel) -> jax.Array:
-    """Finger joints within their limits and the hinge angle, all from one key."""
-    qpos = jnp.zeros(mj_model.nq)
-    lowers, uppers = mj_model.jnt_range[:2, 0], mj_model.jnt_range[:2, 1]
-    qpos = qpos.at[:2].set(jrd.uniform(key, (2,), minval=lowers, maxval=uppers))
-    return qpos.at[2].set(jrd.uniform(key, minval=-jnp.pi, maxval=jnp.pi))
-
-
 def _finger_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Random finger and hinge angles; Turn also places the target on the hinge circle."""
+    """Random finger and hinge angles; Turn also places the target on the hinge circle.
+
+    Both finger joints and the hinge are drawn from the same key, as in Playground.
+    """
     mj_model = phys.mj_model
-    if task.target_radius is None:
-        _, key1 = jrd.split(key, 2)
-        return _init(phys, _finger_qpos(key1, mj_model))
-    _, key1, key2 = jrd.split(key, 3)
-    data = _init(phys, _finger_qpos(key1, mj_model))
-    target_angle = jrd.uniform(key2, minval=-jnp.pi, maxval=jnp.pi)
+    turn = task.target_radius is not None
+    _, key1, *key2 = jrd.split(key, 3 if turn else 2)
+    lowers, uppers = mj_model.jnt_range[:2, 0], mj_model.jnt_range[:2, 1]
+    qpos = jnp.zeros(mj_model.nq)
+    qpos = qpos.at[:2].set(jrd.uniform(key1, (2,), minval=lowers, maxval=uppers))
+    qpos = qpos.at[2].set(jrd.uniform(key1, minval=-jnp.pi, maxval=jnp.pi))
+    data = _init(phys, qpos)
+    if not turn:
+        return data
+    target_angle = jrd.uniform(key2[0], minval=-jnp.pi, maxval=jnp.pi)
     hinge = mj_model.joint("hinge").id
     radius = mj_model.geom("cap1").size.sum()
     target_x = data.xanchor[hinge, 0] + radius * jnp.sin(target_angle)
