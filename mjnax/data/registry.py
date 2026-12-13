@@ -18,8 +18,9 @@ class Recipe(Protocol):
     def load(self, root: Path) -> Dataset[Any]: ...
 
 
-RECIPES: tuple[Recipe, ...] = d4rl.RECIPES + minari.RECIPES
-_REGISTRY: dict[str, Recipe] = {recipe.name: recipe for recipe in RECIPES}
+_REGISTRY: dict[str, Recipe] = {
+    recipe.name: recipe for recipe in d4rl.RELEASE.recipes() + minari.RELEASE.recipes()
+}
 
 
 def names() -> list[str]:

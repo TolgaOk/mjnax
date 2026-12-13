@@ -32,7 +32,11 @@ def test_locomotion_reads_every_field(tmp_path):
     source = tmp_path / "hopper_medium-v2.hdf5"
     digest = _write(source)
     recipe = d4rl.Locomotion(
-        name="d4rl/hopper-medium-v2", env="gym/Hopper-v2", url=source.as_uri(), sha256=digest
+        name="d4rl/hopper-medium-v2",
+        env="gym/Hopper-v2",
+        url=source.as_uri(),
+        sha256=digest,
+        env_kwargs={"engine": "2.1.0"},
     )
     dataset = recipe.load(tmp_path / "cache")
     assert (tmp_path / "cache" / "d4rl" / "hopper_medium-v2.hdf5").exists()
@@ -50,14 +54,15 @@ def test_locomotion_reads_every_field(tmp_path):
 
 
 def test_registry_lists_every_locomotion_dataset_with_a_registered_env():
+    recipes = d4rl.RELEASE.recipes()
     assert [n for n in mjnax.data.names() if n.startswith("d4rl/")] == sorted(
-        r.name for r in d4rl.RECIPES
+        r.name for r in recipes
     )
-    assert len(d4rl.RECIPES) == 24
+    assert len(recipes) == 24
     envs = set(mjnax.env.names())
-    for recipe in d4rl.RECIPES:
-        assert recipe.env in envs
-        assert recipe.url.startswith(d4rl.URL) and len(recipe.sha256) == 64
+    for recipe in recipes:
+        assert recipe.env in envs and recipe.env_kwargs == {"engine": "2.1.0"}
+        assert recipe.url.startswith(d4rl.RELEASE.url) and len(recipe.sha256) == 64
 
 
 @pytest.mark.parametrize(
