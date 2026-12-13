@@ -27,7 +27,7 @@ from mjnax.data.dataset import Dataset, Transitions, fetch
 
 
 @dataclasses.dataclass(frozen=True)
-class Locomotion:
+class Recipe:
     """A D4RL ``gym_mujoco_v2`` dataset.
 
     Attributes:
@@ -68,43 +68,54 @@ class Locomotion:
 
 
 @dataclasses.dataclass(frozen=True)
-class Files:
-    """SHA-256 digests of a task's six D4RL files.
+class File:
+    """A dataset file and the MuJoCo engine that recorded it.
 
     Attributes:
-        random: Digest of the ``random-v2`` file.
-        medium: Digest of the ``medium-v2`` file.
-        expert: Digest of the ``expert-v2`` file.
-        medium_replay: Digest of the ``medium-replay-v2`` file.
-        full_replay: Digest of the ``full-replay-v2`` file.
-        medium_expert: Digest of the ``medium-expert-v2`` file.
+        sha256: Hex SHA-256 digest of the file.
+        engine: MuJoCo release of the recording.
     """
 
-    random: str
-    medium: str
-    expert: str
-    medium_replay: str
-    full_replay: str
-    medium_expert: str
+    sha256: str
+    engine: str = "2.1.0"
 
 
 @dataclasses.dataclass(frozen=True)
 class Task:
-    """A gym task, its D4RL files, and the returns that bound its normalized score.
+    """A gym task, its D4RL datasets, and the returns that bound its normalized score.
 
     Attributes:
         name: Task name in D4RL, such as ``"hopper"``.
         env: Registered environment of the recordings.
         random_return: Return of a random policy, a normalized score of 0.
         expert_return: Return of an expert policy, a normalized score of 100.
-        files: The task's files.
+        random: File of the ``random-v2`` dataset.
+        medium: File of the ``medium-v2`` dataset.
+        expert: File of the ``expert-v2`` dataset.
+        medium_replay: File of the ``medium-replay-v2`` dataset.
+        full_replay: File of the ``full-replay-v2`` dataset.
+        medium_expert: File of the ``medium-expert-v2`` dataset.
     """
 
     name: str
     env: str
     random_return: float
     expert_return: float
-    files: Files
+    random: File
+    medium: File
+    expert: File
+    medium_replay: File
+    full_replay: File
+    medium_expert: File
+
+    def files(self) -> tuple[tuple[str, File], ...]:
+        """Kind and file of each dataset."""
+        kinds = ("random", "medium", "expert", "medium_replay", "full_replay", "medium_expert")
+        return tuple((kind.replace("_", "-"), getattr(self, kind)) for kind in kinds)
+
+    def env_kwargs(self, file: File) -> dict[str, Any]:
+        """Settings of ``env`` that reproduce a recording."""
+        return {"engine": file.engine}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -113,88 +124,77 @@ class Release:
 
     Attributes:
         url: Base URL of the files.
-        engine: MuJoCo release of the recordings.
         tasks: Tasks of the release.
     """
 
     url: str
-    engine: str
     tasks: tuple[Task, ...]
 
-    def recipes(self) -> tuple[Locomotion, ...]:
+    def recipes(self) -> tuple[Recipe, ...]:
         """One recipe per dataset."""
         return tuple(
-            Locomotion(
-                name=f"d4rl/{task.name}-{kind.replace('_', '-')}-v2",
+            Recipe(
+                name=f"d4rl/{task.name}-{kind}-v2",
                 env=task.env,
-                url=f"{self.url}{task.name}_{kind}-v2.hdf5",
-                sha256=getattr(task.files, kind),
-                env_kwargs={"engine": self.engine},
+                url=f"{self.url}{task.name}_{kind.replace('-', '_')}-v2.hdf5",
+                sha256=file.sha256,
+                env_kwargs=task.env_kwargs(file),
             )
             for task in self.tasks
-            for kind in (field.name for field in dataclasses.fields(task.files))
+            for kind, file in task.files()
         )
 
 
 RELEASE = Release(
     url="http://rail.eecs.berkeley.edu/datasets/offline_rl/gym_mujoco_v2/",
-    engine="2.1.0",
     tasks=(
         Task(
             name="halfcheetah",
             env="gym/HalfCheetah-v2",
             random_return=-280.178953,
             expert_return=12135.0,
-            files=Files(
-                random="25407aef85b5d16c0f36b4149341edb4acc6a9e88c1db529b2de19e7464874ba",
-                medium="41324e8487a9556d8cfa4538827f8937f4d63dae3030825ebc9f3a726ed08ca0",
-                expert="d9fe53bb994eb1e20a99b4fa3412cd76a1bb7966a7ff55e0fcbdd6081bd2965f",
-                medium_replay="48d494a4770c11f48260736dec090b78bdca8375647ed4d24bfa5b6610c7f683",
-                full_replay="27fdf7ea86e5a2cbd24d611ae9e703c86ec2e8e52823abc69dd9af6afb3a36c0",
-                medium_expert="015db75dae5bbe8e94029b71fa0bafc2073365df0c94744e71031189f3f79c06",
-            ),
+            random=File("25407aef85b5d16c0f36b4149341edb4acc6a9e88c1db529b2de19e7464874ba"),
+            medium=File("41324e8487a9556d8cfa4538827f8937f4d63dae3030825ebc9f3a726ed08ca0"),
+            expert=File("d9fe53bb994eb1e20a99b4fa3412cd76a1bb7966a7ff55e0fcbdd6081bd2965f"),
+            medium_replay=File("48d494a4770c11f48260736dec090b78bdca8375647ed4d24bfa5b6610c7f683"),
+            full_replay=File("27fdf7ea86e5a2cbd24d611ae9e703c86ec2e8e52823abc69dd9af6afb3a36c0"),
+            medium_expert=File("015db75dae5bbe8e94029b71fa0bafc2073365df0c94744e71031189f3f79c06"),
         ),
         Task(
             name="hopper",
             env="gym/Hopper-v2",
             random_return=-20.272305,
             expert_return=3234.3,
-            files=Files(
-                random="63103ef7059db4c0819bd054f4e83ff339030b50bcdb46bdbe50385f234b5054",
-                medium="5bdf1bc4a713c82941de44633df669b36c89850b652a25985166796d25cf71a0",
-                expert="01aa219a5f8eea5e639eccdc636ec2bf40e317159a95cf4bf6e985f16909941b",
-                medium_replay="e121c5f7c9857a307baa9edc6a2c3b48e85fedb9ac316ecddd0f48ca7ef4e39b",
-                full_replay="56baf95963c51c1e964049a974566c50ba80f289390565523e60c0ba83e0982e",
-                medium_expert="9d51ad87f8c905be3880d84c6140bcdb7fbf39a19e046a237f238ba34fec9e26",
-            ),
+            random=File("63103ef7059db4c0819bd054f4e83ff339030b50bcdb46bdbe50385f234b5054"),
+            medium=File("5bdf1bc4a713c82941de44633df669b36c89850b652a25985166796d25cf71a0"),
+            expert=File("01aa219a5f8eea5e639eccdc636ec2bf40e317159a95cf4bf6e985f16909941b"),
+            medium_replay=File("e121c5f7c9857a307baa9edc6a2c3b48e85fedb9ac316ecddd0f48ca7ef4e39b"),
+            full_replay=File("56baf95963c51c1e964049a974566c50ba80f289390565523e60c0ba83e0982e"),
+            medium_expert=File("9d51ad87f8c905be3880d84c6140bcdb7fbf39a19e046a237f238ba34fec9e26"),
         ),
         Task(
             name="walker2d",
             env="gym/Walker2d-v2",
             random_return=1.629008,
             expert_return=4592.3,
-            files=Files(
-                random="4e863bb6090cf4a461548bd470564b32f1ae5b32ef3085f816b2ede7f092e7fa",
-                medium="cf00f43add04c17fdfc2958dd581dea0851b2e5bedbe6fda073758a8f841aeda",
-                expert="2985dc3d436a8baa10e8f43f946fe1d7c6337a4e4fbc65def70618093b18c59a",
-                medium_replay="e75de96a4f77acf7d4e0d6fdf0d7ccb177c26c44bb4388e4fd99f543ccfa18db",
-                full_replay="f2720f9d27b2acef6ec9a7d9ad3b80b6c2078ad4467cee668a81e3b3c80bcf2a",
-                medium_expert="6b8d7f868c45bbaedf460be797fb7271b46dee6ebe45fe7a64319f2005b59a04",
-            ),
+            random=File("4e863bb6090cf4a461548bd470564b32f1ae5b32ef3085f816b2ede7f092e7fa"),
+            medium=File("cf00f43add04c17fdfc2958dd581dea0851b2e5bedbe6fda073758a8f841aeda"),
+            expert=File("2985dc3d436a8baa10e8f43f946fe1d7c6337a4e4fbc65def70618093b18c59a"),
+            medium_replay=File("e75de96a4f77acf7d4e0d6fdf0d7ccb177c26c44bb4388e4fd99f543ccfa18db"),
+            full_replay=File("f2720f9d27b2acef6ec9a7d9ad3b80b6c2078ad4467cee668a81e3b3c80bcf2a"),
+            medium_expert=File("6b8d7f868c45bbaedf460be797fb7271b46dee6ebe45fe7a64319f2005b59a04"),
         ),
         Task(
             name="ant",
             env="gym/Ant-v2",
             random_return=-325.6,
             expert_return=3879.7,
-            files=Files(
-                random="93cc10893eed2b8e17f81d1aa51dc23d27c5ca101a3804249f6bd038c6f06055",
-                medium="461c03b9f70f40d66b47608a92965e4ef3642bd9cdb1320d10acc92754167137",
-                expert="fa22531ca79ea051006fa48bb652120d2e12c813919c530369a03c2688311b0f",
-                medium_replay="844c4e5743ef51091f2106a3570b257fb149032c4743f8a5f02f40adc3b42a46",
-                full_replay="b95b0a7f34b1d5d1bedfded0f8e9cfc508b59de83cd4cbfb65b18dbd5056f26c",
-                medium_expert="8cfb64e62d8944b5d9dada5f0cfc13a295fafe0c6ba58b778e32ebf16c95aef1",
-            ),
+            random=File("93cc10893eed2b8e17f81d1aa51dc23d27c5ca101a3804249f6bd038c6f06055"),
+            medium=File("461c03b9f70f40d66b47608a92965e4ef3642bd9cdb1320d10acc92754167137"),
+            expert=File("fa22531ca79ea051006fa48bb652120d2e12c813919c530369a03c2688311b0f"),
+            medium_replay=File("844c4e5743ef51091f2106a3570b257fb149032c4743f8a5f02f40adc3b42a46"),
+            full_replay=File("b95b0a7f34b1d5d1bedfded0f8e9cfc508b59de83cd4cbfb65b18dbd5056f26c"),
+            medium_expert=File("8cfb64e62d8944b5d9dada5f0cfc13a295fafe0c6ba58b778e32ebf16c95aef1"),
         ),
     ),
 )

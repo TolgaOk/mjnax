@@ -31,7 +31,7 @@ def _write(path, n=6, obs_dim=11, act_dim=3, nq=6, nv=6):
 def test_locomotion_reads_every_field(tmp_path):
     source = tmp_path / "hopper_medium-v2.hdf5"
     digest = _write(source)
-    recipe = d4rl.Locomotion(
+    recipe = d4rl.Recipe(
         name="d4rl/hopper-medium-v2",
         env="gym/Hopper-v2",
         url=source.as_uri(),

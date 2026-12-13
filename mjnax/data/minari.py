@@ -38,7 +38,7 @@ from mjnax.data.dataset import Dataset, Transitions, fetch
 
 
 @dataclasses.dataclass(frozen=True)
-class Mujoco:
+class Recipe:
     """A Minari ``mujoco/<task>/<kind>-v0`` dataset.
 
     Attributes:
@@ -153,10 +153,10 @@ class Release:
     revision: str
     tasks: tuple[Task, ...]
 
-    def recipes(self) -> tuple[Mujoco, ...]:
+    def recipes(self) -> tuple[Recipe, ...]:
         """One recipe per dataset."""
         return tuple(
-            Mujoco(
+            Recipe(
                 name=f"minari/{task.name}-{kind}-v0",
                 env=task.env,
                 url=f"{self.url}{self.revision}/{task.name}/{kind}-v0/data/main_data.hdf5",

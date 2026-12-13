@@ -33,7 +33,7 @@ def _write(path):
 
 def test_mujoco_concatenates_episodes_in_order(tmp_path):
     source = tmp_path / "main_data.hdf5"
-    recipe = minari.Mujoco(
+    recipe = minari.Recipe(
         name="minari/hopper-expert-v0",
         env="gymnasium/Hopper-v5",
         url=source.as_uri(),
