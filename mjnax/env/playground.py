@@ -16,6 +16,13 @@ appear in the first observation only after the first step, Ball-in-cup and Human
 reset deterministically, Finger draws its joint angles from one key twice, and
 Cheetah settles for 200 physics steps in its reset. The only termination is a NaN
 in the state; episodes end after ``episode_length`` steps.
+
+The reference is Playground 0.2.0's code, and parity holds on mjnax's pinned MuJoCo,
+JAX, and Warp, on CPUs and GPUs. Playground's own locked versions, MJX 3.6.0, JAX 0.6.2,
+and Warp 1.11.0, round float32 differently: the JAX compiler for the JAX implementation,
+and the MJX and Warp releases for the Warp implementation; MJX 3.6.0 and 3.15.0 compute
+identically. These differences grow in chaotic tasks, so bitwise results depend on
+the versions and the device.
 """
 
 from __future__ import annotations
