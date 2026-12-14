@@ -126,6 +126,17 @@ def test_off_never_truncates_or_resets():
     assert int(state.t) == 0
 
 
+def test_where_rejects_a_cached_state_mixed_with_an_uncached_one():
+    cached = make("gymnasium/Hopper-v5", physics.Mjx, "cached")
+    key = jax.random.key(6)
+    state = cached.init(key)
+    uncached = cached.State(data=state.data)
+    with pytest.raises(ValueError, match="first"):
+        cached.where(jnp.bool_(True), uncached, state)
+    with pytest.raises(ValueError, match="first"):
+        cached.where(jnp.bool_(False), state, uncached)
+
+
 def test_unknown_autoreset_is_rejected():
     env = mjnax.env.make("gymnasium/Hopper-v5")
     with pytest.raises(ValueError, match="autoreset"):

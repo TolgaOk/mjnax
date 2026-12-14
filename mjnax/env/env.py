@@ -244,8 +244,13 @@ class Env[Data, Obs, Act]:
 
         Use this instead of ``jax.tree.map`` to reset some worlds of a ``vmap``
         batch; backends may share buffers across worlds that must not be selected.
+
+        Raises:
+            ValueError: If only one of the states holds a cached first state.
         """
         chex.assert_shape(done, ())
+        if (reset_state.first is None) != (state.first is None):
+            raise ValueError("where needs both states with a cached first state, or neither")
         first = None
         if state.first is not None and reset_state.first is not None:
             first = self.physics.where(done, reset_state.first, state.first)
