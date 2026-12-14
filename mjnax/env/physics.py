@@ -55,6 +55,24 @@ DERIVED = (
     "sensordata",
 )
 STATE = ("qpos", "qvel", "act", "ctrl", "time", "mocap_pos", "mocap_quat")
+#: Fields of C MuJoCo's integration state (``mjSTATE_INTEGRATION``): everything a step
+#: reads; the other buffers of ``mjData`` are recomputed by the step.
+INTEGRATION = (
+    "time",
+    "qpos",
+    "qvel",
+    "act",
+    "history",
+    "mocap_pos",
+    "mocap_quat",
+    "userdata",
+    "plugin_state",
+    "qacc_warmstart",
+    "ctrl",
+    "qfrc_applied",
+    "xfrc_applied",
+    "eq_active",
+)
 #: Rotation matrices of ``DERIVED`` that C MuJoCo stores flat.
 MATRICES = ("xmat", "geom_xmat", "site_xmat")
 #: Model fields that tasks read from the installed MuJoCo's compile, required to be
@@ -246,6 +264,24 @@ def _state(
     return {name: value for name, value in state.items() if value is not None}
 
 
+def _mjx_where(done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
+    """Select the integration state and the view fields of ``fresh`` if ``done``.
+
+    The other buffers keep the values of ``data``; the next step recomputes them before
+    reading them, so stepping continues exactly as from ``fresh``.
+    """
+    native, new = data.native, fresh.native
+    public = native.__dataclass_fields__
+    names = dict.fromkeys(INTEGRATION + STATE + DERIVED)
+    outer = {n: jnp.where(done, getattr(new, n), getattr(native, n)) for n in names if n in public}
+    inner = {
+        n: jnp.where(done, getattr(new._impl, n), getattr(native._impl, n))
+        for n in names
+        if n not in public
+    }
+    return _mjx_view(native.replace(**outer, _impl=native._impl.replace(**inner)))
+
+
 def _mjx_view(native: mjx.Data) -> Data[mjx.Data]:
     """Expose MJX data of any implementation through the common view."""
     public = native.__dataclass_fields__
@@ -319,8 +355,12 @@ class Mjx:
         return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
 
     def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
-        """Take ``fresh`` if the scalar ``done`` is true, else ``data``."""
-        return _mjx_view(data.native.where(done, fresh.native))
+        """Take ``fresh`` if the scalar ``done`` is true, else ``data``.
+
+        Selects the integration state and the view fields; scratch buffers that the next
+        step recomputes are not copied.
+        """
+        return _mjx_where(done, fresh, data)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -406,8 +446,12 @@ class MjxWarp:
         return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
 
     def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
-        """Take ``fresh`` if the scalar ``done`` is true, else ``data``, keeping shared buffers."""
-        return _mjx_view(data.native.where(done, fresh.native))
+        """Take ``fresh`` if the scalar ``done`` is true, else ``data``, keeping shared buffers.
+
+        Selects the integration state and the view fields; scratch buffers that the next
+        step recomputes are not copied.
+        """
+        return _mjx_where(done, fresh, data)
 
 
 def _device_to_bits(value: chex.Array, dtype: np.dtype) -> jax.Array:

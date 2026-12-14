@@ -130,3 +130,54 @@ def test_unknown_autoreset_is_rejected():
     env = mjnax.env.make("gymnasium/Hopper-v5")
     with pytest.raises(ValueError, match="autoreset"):
         dataclasses.replace(env, autoreset=cast(Any, "same_step"))
+
+
+@dataclasses.dataclass(frozen=True)
+class FullWhere:
+    """MJX physics whose ``where`` selects every buffer of the native data."""
+
+    inner: Any
+
+    @property
+    def mj_model(self) -> Any:
+        return self.inner.mj_model
+
+    def init(self, qpos: jax.Array, qvel: jax.Array) -> Any:
+        return self.inner.init(qpos, qvel)
+
+    def step(self, data: Any, ctrl: jax.Array, nstep: int) -> Any:
+        return self.inner.step(data, ctrl, nstep)
+
+    def replace(self, data: Any, **fields: Any) -> Any:
+        return self.inner.replace(data, **fields)
+
+    def where(self, done: jax.Array, fresh: Any, data: Any) -> Any:
+        return physics._mjx_view(data.native.where(done, fresh.native))
+
+
+@pytest.mark.parametrize("autoreset", ["fresh", "cached"])
+@pytest.mark.parametrize(
+    ("name", "backend"),
+    [
+        ("gymnasium/Hopper-v5", physics.Mjx),
+        ("playground/FingerSpin", None),
+        ("playground/HumanoidRun", None),
+    ],
+)
+def test_where_without_scratch_buffers_steps_exactly(name, backend, autoreset):
+    env = make(name, backend, autoreset)
+    full = dataclasses.replace(env, physics=FullWhere(env.physics))
+    keys, acts = inputs(env)
+    init = jax.random.split(jax.random.key(2), WORLDS)
+    outs = []
+    for candidate in (env, full):
+        step = jax.jit(jax.vmap(candidate.step))
+        state = jax.jit(jax.vmap(candidate.init))(init)
+        rollout = []
+        for key, act in zip(keys, acts, strict=True):
+            obs, state, rew, *_ = step(key, state, act)
+            rollout.append((obs, rew, state.data.qpos, state.data.qvel))
+        outs.append(rollout)
+    for ours, reference in zip(*outs, strict=True):
+        for a, b in zip(ours, reference, strict=True):
+            np.testing.assert_array_equal(a, b)
