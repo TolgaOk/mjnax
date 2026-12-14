@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -441,3 +442,12 @@ def test_donated_steps_match_undonated_steps(backend):
         a, b = plain(keys, a), donated(keys, b)
     np.testing.assert_array_equal(a.data.qpos, b.data.qpos)
     np.testing.assert_array_equal(a.data.xpos, b.data.xpos)
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+def test_flattening_mjx_data_reads_no_deprecated_fields(backend):
+    data = backend(physics.load(ASSET)).init(jnp.zeros(1), jnp.zeros(1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        leaves, treedef = jax.tree.flatten(data)
+        jax.tree.unflatten(treedef, leaves)

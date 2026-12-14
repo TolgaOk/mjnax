@@ -168,14 +168,15 @@ def _data_flatten(data: Data[Any]) -> tuple[list[tuple[Any, Any]], tuple[int, ..
     field of the same name in ``native``, 2 for that field in ``native._impl``.
     """
     native = data.native
+    public = getattr(native, "__dataclass_fields__", {})
     impl = getattr(native, "_impl", None)
-    shares = dataclasses.is_dataclass(native)
+    private = getattr(impl, "__dataclass_fields__", {})
     children, places = [], []
     for name in STATE + DERIVED:
         value = getattr(data, name)
-        if shares and getattr(native, name, None) is value:
+        if name in public and getattr(native, name) is value:
             places.append(1)
-        elif shares and impl is not None and getattr(impl, name, None) is value:
+        elif name in private and getattr(impl, name) is value:
             places.append(2)
         else:
             places.append(0)
