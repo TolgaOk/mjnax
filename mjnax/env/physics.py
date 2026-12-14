@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -29,6 +30,7 @@ import numpy as np
 from chex import dataclass
 from mujoco import _enums as enums
 from mujoco import _functions as functions
+from mujoco import _specs as specs
 from mujoco import _structs as structs
 from mujoco import mjx
 
@@ -136,9 +138,31 @@ class Data[N]:
     native: N
 
 
+#: Specification of every model that ``compile_model`` compiled, for ``spec_of``.
+_SPECS: weakref.WeakKeyDictionary[structs.MjModel, specs.MjSpec] = weakref.WeakKeyDictionary()
+
+
+def compile_model(spec: specs.MjSpec) -> structs.MjModel:
+    """Compile a model specification and keep it for ``spec_of``."""
+    mj_model = spec.compile()
+    _SPECS[mj_model] = spec
+    return mj_model
+
+
+def spec_of(mj_model: structs.MjModel) -> specs.MjSpec:
+    """A copy of the specification that ``compile_model`` compiled a model from.
+
+    Raises:
+        ValueError: If ``compile_model`` did not compile the model.
+    """
+    if mj_model not in _SPECS:
+        raise ValueError("the model was not compiled by mjnax, so its specification is unknown")
+    return _SPECS[mj_model].copy()
+
+
 def load(path: str | Path) -> structs.MjModel:
     """Load an MJCF file into a host MuJoCo model."""
-    return structs.MjModel.from_xml_path(str(path))
+    return compile_model(specs.MjSpec.from_file(str(path)))
 
 
 MJX_SOLVERS = frozenset({enums.mjtSolver.mjSOL_CG, enums.mjtSolver.mjSOL_NEWTON})

@@ -158,7 +158,7 @@ def load(xml: str) -> structs.MjModel:
         body.explicitinertial = True
     for geom in spec.geoms:
         geom.margin = geom.margin / 2
-    return spec.compile()
+    return physics.compile_model(spec)
 
 
 def _physics(task: Any) -> Physics[Data]:

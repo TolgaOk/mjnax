@@ -387,6 +387,24 @@ def test_make_rejects_unknown_override():
         registry.make("mjnax/Pendulum-v0", unknown=1)
 
 
+def _model_bytes(mj_model: structs.MjModel) -> bytes:
+    """Binary serialization of a model."""
+    buffer = np.zeros(functions.mj_sizeModel(mj_model), np.uint8)
+    functions.mj_saveModel(mj_model, None, buffer)
+    return buffer.tobytes()
+
+
+@pytest.mark.parametrize("name", registry.names())
+def test_recipe_model_compiles_from_its_spec(name):
+    mj_model = registry.recipe(name).mj_model
+    assert _model_bytes(physics.spec_of(mj_model).compile()) == _model_bytes(mj_model)
+
+
+def test_spec_of_needs_a_model_compiled_by_mjnax():
+    with pytest.raises(ValueError, match="not compiled by mjnax"):
+        physics.spec_of(structs.MjModel.from_xml_string("<mujoco/>"))
+
+
 def test_render_returns_one_frame_per_position():
     qpos = np.linspace(0.0, np.pi, 3)[:, None]
     frames = render(physics.load(ASSET), qpos, height=32, width=48)

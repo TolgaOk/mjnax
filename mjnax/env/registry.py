@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 from typing import Any, ClassVar, Protocol
 
+from mujoco import _structs as structs
+
 from mjnax.env import classic, gym, gymnasium, playground
 from mjnax.env.env import Env
 
@@ -14,6 +16,9 @@ class Recipe(Protocol):
 
     __dataclass_fields__: ClassVar[dict[str, Any]]
     name: ClassVar[str]
+
+    @property
+    def mj_model(self) -> structs.MjModel: ...
 
     def build(self) -> Env[Any, Any, Any]: ...
 
