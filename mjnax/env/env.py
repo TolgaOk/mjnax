@@ -182,12 +182,12 @@ class Env[Data, Obs, Act]:
     def init(self, key: jax.Array) -> Env.State[Data]:
         """Create the state of one world at a reset."""
         data = self.task.reset(key, self.physics)
-        return self.State(data=data, first=data if self.autoreset == "cached" else None)
+        return self.State(data=data, first=self._first(data))
 
     def reset(self, key: jax.Array, state: Env.State[Data]) -> tuple[Obs, Env.State[Data]]:
         """Begin an episode and return its first observation."""
         data = self.task.reset(key, self.physics)
-        first = data if self.autoreset == "cached" else state.first
+        first = self._first(data) if self.autoreset == "cached" else state.first
         state = self.State(data=data, first=first)
         return self.task.obs(data), state
 
@@ -264,6 +264,13 @@ class Env[Data, Obs, Act]:
     def obs(self, state: Env.State[Data]) -> Obs:
         """Read the current observation."""
         return self.task.obs(state.data)
+
+    def _first(self, data: Data) -> Data | None:
+        """Copy of ``data`` to restart from with ``autoreset="cached"``, else ``None``.
+
+        A copy, so that donating the state never donates one buffer twice.
+        """
+        return jax.tree.map(jnp.copy, data) if self.autoreset == "cached" else None
 
     def _reset_done(self, key: jax.Array, done: jax.Array, data: Data) -> Data:
         """Replace ``data`` by a fresh reset if ``done``.

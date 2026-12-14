@@ -126,6 +126,18 @@ def test_off_never_truncates_or_resets():
     assert int(state.t) == 0
 
 
+def test_a_cached_state_from_init_or_reset_can_be_donated():
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "cached")
+    step = jax.jit(env.step, donate_argnums=1)
+    state = env.init(jax.random.key(7))
+    _, state, *_ = step(jax.random.key(8), state, jnp.zeros(3))
+    _, state = env.reset(jax.random.key(9), state)
+    _, state, *_ = step(jax.random.key(10), state, jnp.zeros(3))
+    np.testing.assert_array_equal(
+        state.first.qpos, env.reset(jax.random.key(9), state)[1].data.qpos
+    )
+
+
 def test_where_rejects_a_cached_state_mixed_with_an_uncached_one():
     cached = make("gymnasium/Hopper-v5", physics.Mjx, "cached")
     key = jax.random.key(6)
