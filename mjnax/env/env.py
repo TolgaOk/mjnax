@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Protocol
+from typing import Any, Literal, Protocol
 
 import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
 from chex import dataclass
+from jax import custom_batching
 from mujoco import _structs as structs
 
 
@@ -84,7 +85,8 @@ class Spec:
         obs: Observation space, a pytree of :class:`Box` leaves.
         act: Action space, a pytree of :class:`Box` leaves.
         dt: Control timestep in seconds.
-        max_eps_len: Episode limit applied by the caller, or ``None`` for an infinite horizon.
+        max_eps_len: Episode limit, or ``None`` for an infinite horizon; the environment
+            truncates at it with autoreset, otherwise the caller applies it.
     """
 
     name: str
@@ -100,9 +102,21 @@ def check_space(tree: chex.ArrayTree, space: Space) -> None:
     jax.tree.map(lambda box, leaf: chex.assert_shape(leaf, box.shape), space, tree)
 
 
+type AutoReset = Literal["off", "fresh", "cached"]
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class Env[Data, Obs, Act]:
-    """Advance a task on a physics backend without automatic resets or time limits.
+    """Advance a task on a physics backend, optionally resetting finished episodes.
+
+    With ``autoreset="off"``, episodes never end on their own: the caller resets worlds
+    and applies ``spec.max_eps_len``. Otherwise the environment truncates at
+    ``spec.max_eps_len`` and resets on the step after an episode ends, as Gymnasium's
+    next-step autoreset does: that step ignores its action, starts a new episode, and
+    returns its first observation with zero reward and both flags false. ``"fresh"``
+    draws the new episode from ``task.reset`` with the step's key, and ``"cached"``
+    restarts from the state the world was created or last reset at. Under ``vmap``,
+    fresh resets run only on steps where some world needs one.
 
     Type parameters:
         Data: Physics data threaded through steps.
@@ -126,9 +140,10 @@ class Env[Data, Obs, Act]:
         spec: Observation and action spaces, timestep, and episode limit.
         physics: Backend that advances the MuJoCo model.
         task: Observation, reward, termination, and reset semantics.
+        autoreset: ``"off"``, ``"fresh"``, or ``"cached"``.
 
     Public dataclasses:
-        State: Physics data of one world.
+        State: Physics data and episode bookkeeping of one world.
 
     Public methods:
         init: Create the state of one world.
@@ -141,6 +156,12 @@ class Env[Data, Obs, Act]:
     spec: Spec
     physics: Physics[Data]
     task: Task[Data, Obs, Act]
+    autoreset: AutoReset = "off"
+
+    def __post_init__(self) -> None:
+        """Validate the autoreset mode."""
+        if self.autoreset not in ("off", "fresh", "cached"):
+            raise ValueError(f"Unknown autoreset {self.autoreset!r}; use off, fresh, or cached")
 
     @dataclass
     class State[D]:
@@ -148,18 +169,27 @@ class Env[Data, Obs, Act]:
 
         Attributes:
             data: Physics data.
+            t: Steps taken in the current episode; counted only with autoreset.
+            done: Whether the last step ended the episode; tracked only with autoreset.
+            first: Data the world restarts from with ``autoreset="cached"``, else ``None``.
         """
 
         data: D
+        t: jax.Array = dataclasses.field(default_factory=lambda: jnp.int32(0))
+        done: jax.Array = dataclasses.field(default_factory=lambda: jnp.bool_(False))
+        first: D | None = None
 
     def init(self, key: jax.Array) -> Env.State[Data]:
         """Create the state of one world at a reset."""
-        return self.State(data=self.task.reset(key, self.physics))
+        data = self.task.reset(key, self.physics)
+        return self.State(data=data, first=data if self.autoreset == "cached" else None)
 
     def reset(self, key: jax.Array, state: Env.State[Data]) -> tuple[Obs, Env.State[Data]]:
         """Begin an episode and return its first observation."""
         data = self.task.reset(key, self.physics)
-        return self.task.obs(data), dataclasses.replace(state, data=data)
+        first = data if self.autoreset == "cached" else state.first
+        state = self.State(data=data, first=first)
+        return self.task.obs(data), state
 
     def step(
         self, key: jax.Array, state: Env.State[Data], act: Act
@@ -168,18 +198,43 @@ class Env[Data, Obs, Act]:
 
         Returns:
             The observation after the step, the next state, the reward, whether the
-            episode terminated, and whether the environment truncated it, which is
-            always ``False``.
+            episode terminated, and whether the environment truncated it.
         """
         act = jax.tree.map(jnp.asarray, act)
         check_space(act, self.spec.act)
         data = self.physics.step(state.data, self.task.ctrl(act), self.task.frame_skip)
+        rew = self.task.reward(state.data, act, data)
+        term = jnp.asarray(self.task.term(state.data, act, data), dtype=jnp.bool_)
+        if self.autoreset == "off":
+            return (
+                self.task.obs(data),
+                dataclasses.replace(state, data=data),
+                rew,
+                term,
+                jnp.bool_(False),
+            )
+        t = state.t + 1
+        limit = self.spec.max_eps_len
+        trun = jnp.bool_(False) if limit is None else t >= limit
+        if self.autoreset == "fresh":
+            data = self._reset_done(key, state.done, data)
+        elif state.first is None:
+            raise ValueError("autoreset='cached' needs a state from init or reset of this env")
+        else:
+            data = self.physics.where(state.done, state.first, data)
+        restart = state.done
+        next_state = dataclasses.replace(
+            state,
+            data=data,
+            t=jnp.where(restart, 0, t),
+            done=~restart & (term | trun),
+        )
         return (
             self.task.obs(data),
-            dataclasses.replace(state, data=data),
-            self.task.reward(state.data, act, data),
-            jnp.asarray(self.task.term(state.data, act, data), dtype=jnp.bool_),
-            jnp.bool_(False),
+            next_state,
+            jnp.where(restart, jnp.zeros_like(rew), rew),
+            ~restart & term,
+            ~restart & trun,
         )
 
     def where(
@@ -191,8 +246,72 @@ class Env[Data, Obs, Act]:
         batch; backends may share buffers across worlds that must not be selected.
         """
         chex.assert_shape(done, ())
-        return self.State(data=self.physics.where(done, reset_state.data, state.data))
+        first = None
+        if state.first is not None and reset_state.first is not None:
+            first = self.physics.where(done, reset_state.first, state.first)
+        return self.State(
+            data=self.physics.where(done, reset_state.data, state.data),
+            t=jnp.where(done, reset_state.t, state.t),
+            done=jnp.where(done, reset_state.done, state.done),
+            first=first,
+        )
 
     def obs(self, state: Env.State[Data]) -> Obs:
         """Read the current observation."""
         return self.task.obs(state.data)
+
+    def _reset_done(self, key: jax.Array, done: jax.Array, data: Data) -> Data:
+        """Replace ``data`` by a fresh reset if ``done``.
+
+        Equal to ``physics.where(done, task.reset(key, physics), data)``. Under ``vmap``,
+        the batching rule computes the reset only when some world of the batch is done,
+        and keeps the backend's shared buffers unbatched.
+        """
+        physics, task = self.physics, self.task
+
+        def merge(key: jax.Array, done: jax.Array, data: Data) -> Data:
+            return physics.where(done, task.reset(key, physics), data)
+
+        @custom_batching.custom_vmap
+        def reset_done(key: jax.Array, done: jax.Array, data: Data) -> Data:
+            return jax.lax.cond(done, lambda: merge(key, jnp.bool_(True), data), lambda: data)
+
+        @reset_done.def_vmap
+        def rule(
+            axis_size: int, in_batched: list[Any], key: jax.Array, done: jax.Array, data: Data
+        ) -> tuple[Data, Any]:
+            key_batched, done_batched, data_batched = in_batched
+            if not key_batched:
+                key = jnp.broadcast_to(key, (axis_size, *key.shape))
+            if not done_batched:
+                done = jnp.broadcast_to(done, (axis_size,))
+            leaves, treedef = jax.tree.flatten(data)
+            flags = jax.tree.leaves(data_batched)
+            mapped = [x for x, batched in zip(leaves, flags, strict=True) if batched]
+            shared: list[bool] = []
+
+            def merge_mapped(key: jax.Array, done: jax.Array, mapped: list[Any]) -> list[Any]:
+                values = iter(mapped)
+                world = [next(values) if b else x for x, b in zip(leaves, flags, strict=True)]
+                out = jax.tree.leaves(merge(key, done, treedef.unflatten(world)))
+                shared[:] = [not b and o is x for o, x, b in zip(out, world, flags, strict=True)]
+                return [o for o, s in zip(out, shared, strict=True) if not s]
+
+            batched_merge = jax.vmap(merge_mapped, axis_size=axis_size)
+            jax.eval_shape(batched_merge, key, done, mapped)
+            out_flags = [not s for s in shared]
+
+            def fresh() -> list[Any]:
+                values = iter(batched_merge(key, done, mapped))
+                return [x if s else next(values) for x, s in zip(leaves, shared, strict=True)]
+
+            def keep() -> list[Any]:
+                return [
+                    jnp.broadcast_to(x, (axis_size, *x.shape)) if o and not b else x
+                    for x, b, o in zip(leaves, flags, out_flags, strict=True)
+                ]
+
+            out = jax.lax.cond(done.any(), fresh, keep)
+            return treedef.unflatten(out), treedef.unflatten(out_flags)
+
+        return reset_done(key, done, data)

@@ -1,0 +1,132 @@
+"""Next-step autoreset matches a hand-written reset loop on the same backend."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any, cast
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import mjnax.env
+from mjnax.env import Box, physics
+
+WORLDS, STEPS, LIMIT = 4, 24, 7
+CASES = [
+    ("gymnasium/Hopper-v5", physics.Mjx),
+    ("gymnasium/Hopper-v5", physics.Mujoco),
+    ("playground/FingerSpin", None),
+]
+
+
+def make(name: str, backend: Any, autoreset: str) -> mjnax.env.Env[Any, Any, Any]:
+    """Environment with a short episode limit so that rollouts truncate."""
+    kwargs = {} if backend is None else {"backend": backend}
+    env = mjnax.env.make(name, autoreset=cast(Any, autoreset), **kwargs)
+    return dataclasses.replace(env, spec=dataclasses.replace(env.spec, max_eps_len=LIMIT))
+
+
+def inputs(env: mjnax.env.Env[Any, Any, Any]) -> tuple[jax.Array, jax.Array]:
+    """Per-step world keys and random actions."""
+    shape = cast(Box, env.spec.act).shape
+    keys = jax.random.split(jax.random.key(0), STEPS * WORLDS).reshape(STEPS, WORLDS)
+    acts = jax.random.uniform(jax.random.key(1), (STEPS, WORLDS, *shape), minval=-1, maxval=1)
+    return keys, acts
+
+
+def reference(env: mjnax.env.Env[Any, Any, Any], keys: jax.Array, acts: jax.Array) -> list[Any]:
+    """Next-step resets written out with ``init`` and ``where`` on the plain environment."""
+    step, init = jax.jit(jax.vmap(env.step)), jax.jit(jax.vmap(env.init))
+    where, obs_of = jax.jit(jax.vmap(env.where)), jax.jit(jax.vmap(env.obs))
+    state = init(jax.random.split(jax.random.key(2), WORLDS))
+    t, done, out = jnp.zeros(WORLDS, jnp.int32), jnp.zeros(WORLDS, bool), []
+    for key, act in zip(keys, acts, strict=True):
+        _, stepped, rew, term, _ = step(key, state, act)
+        state = where(done, init(key), stepped)
+        trun = t + 1 >= LIMIT
+        out.append((obs_of(state), jnp.where(done, 0.0, rew), ~done & term, ~done & trun))
+        t, done = jnp.where(done, 0, t + 1), ~done & (term | trun)
+    return out
+
+
+@pytest.mark.parametrize(("name", "backend"), CASES)
+def test_fresh_autoreset_matches_hand_written_loop(name, backend):
+    with jax.enable_x64(True):
+        env = make(name, backend, "fresh")
+        keys, acts = inputs(env)
+        expected = reference(make(name, backend, "off"), keys, acts)
+        step = jax.jit(jax.vmap(env.step))
+        state = jax.jit(jax.vmap(env.init))(jax.random.split(jax.random.key(2), WORLDS))
+        resets = 0
+        for (key, act), (obs, rew, term, trun) in zip(
+            zip(keys, acts, strict=True), expected, strict=True
+        ):
+            restarting = np.asarray(state.done)
+            got_obs, state, got_rew, got_term, got_trun = step(key, state, act)
+            resets += int(restarting.sum())
+            np.testing.assert_array_equal(got_obs, obs)
+            np.testing.assert_array_equal(got_rew, rew)
+            np.testing.assert_array_equal(got_term, term)
+            np.testing.assert_array_equal(got_trun, trun)
+        assert resets > WORLDS
+
+
+def test_fresh_autoreset_runs_one_world_with_a_branch():
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "fresh")
+    keys, acts = inputs(env)
+    expected = reference(make("gymnasium/Hopper-v5", physics.Mjx, "off"), keys, acts)
+    step = jax.jit(env.step)
+    state = jax.vmap(env.init)(jax.random.split(jax.random.key(2), WORLDS))
+    state = jax.tree.map(lambda x: x[0], state)
+    for (key, act), (obs, rew, term, trun) in zip(
+        zip(keys, acts, strict=True), expected, strict=True
+    ):
+        got_obs, state, got_rew, got_term, got_trun = step(key[0], state, act[0])
+        np.testing.assert_allclose(got_obs, obs[0], rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(got_rew, rew[0], rtol=1e-5, atol=1e-6)
+        assert bool(got_term) == bool(term[0]) and bool(got_trun) == bool(trun[0])
+
+
+def test_reset_step_returns_first_observation_with_zero_reward():
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "fresh")
+    key = jax.random.key(3)
+    state = dataclasses.replace(env.init(key), done=jnp.bool_(True), t=jnp.int32(5))
+    obs, state, rew, term, trun = jax.jit(env.step)(key, state, jnp.ones(3))
+    np.testing.assert_array_equal(obs, env.obs(env.init(key)))
+    assert float(rew) == 0.0 and not bool(term) and not bool(trun)
+    assert int(state.t) == 0 and not bool(state.done)
+
+
+def test_cached_autoreset_restarts_from_the_first_state():
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "cached")
+    key = jax.random.key(4)
+    first = env.init(key)
+    step = jax.jit(env.step)
+    state = first
+    for i in range(LIMIT):
+        _, state, _, term, trun = step(jax.random.key(i), state, jnp.zeros(3))
+        if bool(term | trun):
+            break
+    assert bool(state.done)
+    obs, state, rew, *_ = step(jax.random.key(99), state, jnp.ones(3))
+    np.testing.assert_array_equal(obs, env.obs(first))
+    np.testing.assert_array_equal(state.data.qpos, first.data.qpos)
+    assert float(rew) == 0.0
+
+
+def test_off_never_truncates_or_resets():
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "off")
+    key = jax.random.key(5)
+    state = env.init(key)
+    for _ in range(LIMIT + 2):
+        _, state, _, _, trun = env.step(key, state, jnp.zeros(3))
+        assert not bool(trun)
+    assert int(state.t) == 0
+
+
+def test_unknown_autoreset_is_rejected():
+    env = mjnax.env.make("gymnasium/Hopper-v5")
+    with pytest.raises(ValueError, match="autoreset"):
+        dataclasses.replace(env, autoreset=cast(Any, "same_step"))
