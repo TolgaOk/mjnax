@@ -402,3 +402,42 @@ def test_recipe_model_compiles_from_its_spec(name):
 def test_spec_of_needs_a_model_compiled_by_mjnax():
     with pytest.raises(ValueError, match="not compiled by mjnax"):
         physics.spec_of(structs.MjModel.from_xml_string("<mujoco/>"))
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+def test_mjx_view_fields_are_not_separate_leaves(backend):
+    phys = backend(physics.load(ASSET))
+    data = phys.init(jnp.zeros(1), jnp.zeros(1))
+    assert len(jax.tree.leaves(data)) == len(jax.tree.leaves(data.native))
+    stepped = jax.jit(lambda d: phys.step(d, jnp.ones(1), 2))(data)
+    assert stepped.qpos is stepped.native.qpos
+    np.testing.assert_array_equal(jax.tree.map(lambda x: x, stepped).xpos, stepped.xpos)
+
+
+def test_mujoco_view_fields_stay_leaves():
+    phys = physics.Mujoco(physics.load(ASSET))
+    data = phys.init(jnp.zeros(1), jnp.zeros(1))
+    assert len(jax.tree.leaves(data)) == len(physics.STATE + physics.DERIVED) + 1
+
+
+def test_field_replaced_alone_stays_a_leaf():
+    phys = physics.Mjx(physics.load(ASSET))
+    data = phys.init(jnp.zeros(1), jnp.zeros(1))
+    moved = dataclasses.replace(data, qpos=jnp.ones(1))
+    assert len(jax.tree.leaves(moved)) == len(jax.tree.leaves(data)) + 1
+    np.testing.assert_array_equal(jax.tree.map(lambda x: x, moved).qpos, jnp.ones(1))
+    np.testing.assert_array_equal(jax.tree.map(lambda x: x, moved).native.qpos, jnp.zeros(1))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_donated_steps_match_undonated_steps(backend):
+    env = make_env(backend)
+    keys = jax.random.split(jax.random.key(0), 3)
+    step = jax.vmap(lambda k, s: env.step(k, s, jnp.ones(1))[1])
+    plain, donated = jax.jit(step), jax.jit(step, donate_argnums=1)
+    a = b = jax.vmap(env.init)(keys)
+    b = jax.tree.map(jnp.copy, b)
+    for _ in range(3):
+        a, b = plain(keys, a), donated(keys, b)
+    np.testing.assert_array_equal(a.data.qpos, b.data.qpos)
+    np.testing.assert_array_equal(a.data.xpos, b.data.xpos)

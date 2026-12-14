@@ -27,7 +27,6 @@ import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
-from chex import dataclass
 from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _specs as specs
@@ -76,12 +75,14 @@ ENGINE_CONSTANTS = (
 )
 
 
-@dataclass
+@dataclasses.dataclass(frozen=True, eq=False)
 class Data[N]:
     """Physics quantities of one world.
 
     Rotation matrices have shape ``(..., 3, 3)``. Other fields follow C MuJoCo's
-    ``mjData`` names and shapes.
+    ``mjData`` names and shapes. As a pytree, a field that is the same array as the
+    field of that name in ``native`` is not a separate leaf: it is read back from
+    ``native``, so transformations see each buffer once.
 
     Type parameters:
         N: Backend payload needed to continue the simulation.
@@ -158,6 +159,49 @@ def spec_of(mj_model: structs.MjModel) -> specs.MjSpec:
     if mj_model not in _SPECS:
         raise ValueError("the model was not compiled by mjnax, so its specification is unknown")
     return _SPECS[mj_model].copy()
+
+
+def _data_flatten(data: Data[Any]) -> tuple[list[tuple[Any, Any]], tuple[int, ...]]:
+    """Children of ``data`` without the fields it shares with ``native``.
+
+    The auxiliary data records where each field lives: 0 for its own leaf, 1 for the
+    field of the same name in ``native``, 2 for that field in ``native._impl``.
+    """
+    native = data.native
+    impl = getattr(native, "_impl", None)
+    shares = dataclasses.is_dataclass(native)
+    children, places = [], []
+    for name in STATE + DERIVED:
+        value = getattr(data, name)
+        if shares and getattr(native, name, None) is value:
+            places.append(1)
+        elif shares and impl is not None and getattr(impl, name, None) is value:
+            places.append(2)
+        else:
+            places.append(0)
+            children.append((jax.tree_util.GetAttrKey(name), value))
+    children.append((jax.tree_util.GetAttrKey("native"), native))
+    return children, tuple(places)
+
+
+def _data_unflatten(places: tuple[int, ...], children: Any) -> Data[Any]:
+    """Rebuild :class:`Data`, reading shared fields from ``native``."""
+    *own, native = children
+    values = iter(own)
+    impl = getattr(native, "_impl", None)
+    fields = {
+        name: next(values) if place == 0 else getattr(native if place == 1 else impl, name)
+        for name, place in zip(STATE + DERIVED, places, strict=True)
+    }
+    return Data(**fields, native=native)
+
+
+jax.tree_util.register_pytree_with_keys(
+    Data,
+    _data_flatten,
+    _data_unflatten,
+    lambda data: (lambda c, a: ([v for _, v in c], a))(*_data_flatten(data)),
+)
 
 
 def load(path: str | Path) -> structs.MjModel:
