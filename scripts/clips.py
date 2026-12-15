@@ -43,7 +43,7 @@ from mjnax.data import d4rl
 from mjnax.env import env as env_api
 from mjnax.env import physics
 from mjnax.env.physics import spec_of
-from mjnax.viz import Floor, Horizon, Lanes, Orbit, Theme
+from mjnax.viz import Horizon, Lanes, Orbit, Theme
 
 
 class Motion(Protocol):
@@ -189,6 +189,8 @@ class Clip:
         motion: Where the motion comes from.
         view: The camera to watch through: one added, or one of the model's.
         lanes: Width of lanes along +x, or ``None`` for no lanes.
+        ground: Height of the ground, on which the lanes lie.
+        key_light: Whether to add the theme's key light, for a model without lights.
         out: Directory of the clips' directories.
         seconds: Length of the clip.
     """
@@ -198,6 +200,8 @@ class Clip:
     motion: Motion
     view: Orbit | Named
     lanes: float | None = None
+    ground: float = 0.0
+    key_light: bool = False
     out: Path = Path("dev/clips")
     seconds: float = 5.0
 
@@ -208,14 +212,14 @@ class Clip:
         steps = round(self.seconds / dt)
         motion = self.motion.states(self.env, dt, steps)
         theme = Theme.load()
-        components = [theme, Horizon(), Floor(), theme.light]
+        components = [theme, Horizon(), theme.light if self.key_light else None]
         if self.lanes is not None:
             mj_data, root = structs.MjData(mj_model), []
             for qpos in motion["qpos"]:
                 mj_data.qpos[:] = qpos
                 functions.mj_kinematics(mj_model, mj_data)
                 root.append(mj_data.xpos[1, :2].copy())
-            components.append(Lanes.fit(np.array(root), self.lanes, heading=0.0))
+            components.append(Lanes.fit(np.array(root), self.lanes, 0.0, height=self.ground))
         components.append(self.view)
         scene = mj_model
         for component in components:
@@ -353,6 +357,7 @@ class GymnasiumInvertedDoublePendulum(Clip):
     env: str = "gymnasium/InvertedDoublePendulum-v5"
     motion: Random = Random(seed=0)
     view: Orbit = Orbit((0.0, 0.0, 0.3), distance=3.0, azimuth=90.0, elevation=-25.0)
+    key_light: bool = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -364,6 +369,7 @@ class GymnasiumSwimmer(Clip):
     motion: Random = Random(seed=0)
     view: Named = Named("track")
     lanes: float = 2.6
+    ground: float = -0.1
 
 
 @dataclasses.dataclass(frozen=True)
