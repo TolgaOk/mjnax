@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from typing import Literal
 
 from mujoco import _enums as enums
@@ -11,20 +10,9 @@ from mujoco import _structs as structs
 type Role = Literal["ground", "fixture", "agent", "effector", "object", "target"]
 
 
-@dataclasses.dataclass(frozen=True)
-class RoleRules:
-    """Names by which ``roles`` recognises targets and effectors.
-
-    Attributes:
-        target_materials: Materials that mark targets, such as the DeepMind Control
-            Suite's.
-        effector_materials: Materials that mark effectors.
-        target_words: Words that mark a geom or its body as a target.
-    """
-
-    target_materials: frozenset[str] = frozenset({"target", "target_default"})
-    effector_materials: frozenset[str] = frozenset({"effector", "effector_default", "eye"})
-    target_words: tuple[str, ...] = ("target", "goal")
+def is_target_material(name: str) -> bool:
+    """Whether a material marks a target, as the DeepMind Control Suite's do."""
+    return name in ("target", "target_default")
 
 
 def _actuated_trees(mj_model: structs.MjModel) -> set[int]:
@@ -50,19 +38,17 @@ def _actuated_trees(mj_model: structs.MjModel) -> set[int]:
     return {int(mj_model.body_rootid[body]) for body in bodies}
 
 
-def roles(mj_model: structs.MjModel, rules: RoleRules | None = None) -> list[Role]:
-    """Role of every geom, by the first rule that holds; ``rules`` name the target and
-    effector materials and the target words, the defaults if ``None``.
+def roles(mj_model: structs.MjModel) -> list[Role]:
+    """Role of every geom, by the first rule that holds.
 
-    1. ``target``: a target material, a target word in the geom's or body's name, or a
-       body moved by mocap.
+    1. ``target``: a target material, "target" or "goal" in the geom's or body's name, or
+       a body moved by mocap.
     2. ``ground``: a plane welded to the world.
     3. ``fixture``: any other geom welded to the world.
     4. ``object``: a geom of a kinematic tree that no actuator drives.
-    5. ``effector``: an effector material.
+    5. ``effector``: an effector material, such as the DeepMind Control Suite's.
     6. ``agent``: any other geom.
     """
-    rules = RoleRules() if rules is None else rules
     actuated = _actuated_trees(mj_model)
     result: list[Role] = []
     for geom in range(mj_model.ngeom):
@@ -73,8 +59,8 @@ def roles(mj_model: structs.MjModel, rules: RoleRules | None = None) -> list[Rol
         names = f"{mj_model.geom(geom).name} {mj_model.body(body).name}"
         static = mj_model.body_weldid[body] == 0 and mj_model.body_mocapid[root] < 0
         if (
-            material in rules.target_materials
-            or any(word in names for word in rules.target_words)
+            is_target_material(material)
+            or any(word in names for word in ("target", "goal"))
             or mj_model.body_mocapid[root] >= 0
         ):
             result.append("target")
@@ -84,7 +70,7 @@ def roles(mj_model: structs.MjModel, rules: RoleRules | None = None) -> list[Rol
             result.append("fixture")
         elif root not in actuated:
             result.append("object")
-        elif material in rules.effector_materials:
+        elif material in ("effector", "effector_default", "eye"):
             result.append("effector")
         else:
             result.append("agent")

@@ -11,26 +11,24 @@ from mujoco import _specs as specs
 from mujoco import _structs as structs
 
 from mjnax.env.physics import compile_model, spec_of
-from mjnax.viz.roles import RoleRules, roles
+from mjnax.viz.roles import is_target_material, roles
 from mjnax.viz.scenery import KeyLight
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Theme:
-    """A theme: its file of assets, ``visual`` settings, and at most one light, and how
-    it is applied.
+    """A theme: its file of assets, ``visual`` settings, and at most one light, and the
+    prefix of its assets in a themed model.
 
     Attributes:
         path: MJCF file of the theme.
         light: Its key light, if it has one.
         prefix: Prefix of the theme's assets in a themed model.
-        rules: How geoms get their roles.
     """
 
     path: Path
     light: KeyLight | None
     prefix: str = "theme/"
-    rules: RoleRules = RoleRules()
 
     @staticmethod
     def bundled() -> Path:
@@ -38,18 +36,12 @@ class Theme:
         return Path(__file__).parents[1] / "assets" / "theme.xml"
 
     @classmethod
-    def load(
-        cls,
-        path: str | Path | None = None,
-        prefix: str = "theme/",
-        rules: RoleRules | None = None,
-    ) -> Theme:
+    def load(cls, path: str | Path | None = None, prefix: str = "theme/") -> Theme:
         """The theme of a file.
 
         Args:
             path: MJCF file of the theme; the bundled one if ``None``.
             prefix: Prefix of the theme's assets in a themed model.
-            rules: How geoms get their roles; the defaults if ``None``.
 
         Raises:
             ValueError: If the theme has more than one light.
@@ -59,7 +51,7 @@ class Theme:
         if len(lights) > 1:
             raise ValueError(f"{path} has {len(lights)} lights; a theme has at most one")
         light = KeyLight.from_spec(lights[0]) if lights else None
-        return cls(path, light, prefix, RoleRules() if rules is None else rules)
+        return cls(path, light, prefix)
 
     def spec(self) -> specs.MjSpec:
         """A fresh specification of the theme without its light."""
@@ -96,11 +88,11 @@ class Theme:
 def _assign_materials(spec: specs.MjSpec, mj_model: structs.MjModel, look: Theme) -> None:
     """Point every geom to the material of its role and every target site to the
     target material."""
-    for geom, role in zip(spec.geoms, roles(mj_model, look.rules), strict=True):
+    for geom, role in zip(spec.geoms, roles(mj_model), strict=True):
         geom.material = look.material(role)
         geom.rgba = (0.5, 0.5, 0.5, 1.0)
     for site in spec.sites:
-        if site.material in look.rules.target_materials:
+        if is_target_material(site.material):
             site.material = look.material("target")
 
 

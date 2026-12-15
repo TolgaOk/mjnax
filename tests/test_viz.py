@@ -13,7 +13,7 @@ from mujoco.renderer import Renderer
 from mjnax.env import registry
 from mjnax.env.physics import spec_of
 from mjnax.render import render
-from mjnax.viz import Component, Floor, Horizon, Lanes, Orbit, RoleRules, Theme, roles, themed
+from mjnax.viz import Component, Floor, Horizon, Lanes, Orbit, Theme, roles, themed
 
 THEME = Theme.bundled()
 
@@ -286,15 +286,6 @@ def test_lanes_place_dashes_either_side_of_the_path():
     np.testing.assert_allclose(dashes[1::2, 0], -1.0, atol=1e-12)
     np.testing.assert_allclose(np.diff(dashes[0::2, 1]), 1.5)
     assert dashes[:, 1].min() >= -3.0 - 1.5 and dashes[:, 1].max() <= 3.0 + 1.5
-
-
-def test_roles_follow_given_rules():
-    mj_model = registry.recipe("gymnasium/Reacher-v5").mj_model
-    names = [mj_model.geom(i).name for i in range(mj_model.ngeom)]
-    default = dict(zip(names, roles(mj_model), strict=True))
-    custom = dict(zip(names, roles(mj_model, RoleRules(target_words=())), strict=True))
-    assert default["target"] == "target"
-    assert custom["target"] != "target"
 
 
 def test_themes_take_their_prefix():

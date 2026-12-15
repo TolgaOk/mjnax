@@ -27,7 +27,7 @@ target, is computed outside and passed in.
 """
 
 from mjnax.viz.camera import Orbit
-from mjnax.viz.roles import Role, RoleRules, roles
+from mjnax.viz.roles import Role, roles
 from mjnax.viz.scenery import Component, Floor, Horizon, KeyLight, Lanes
 from mjnax.viz.theme import Theme, themed
 
@@ -39,7 +39,6 @@ __all__ = [
     "Lanes",
     "Orbit",
     "Role",
-    "RoleRules",
     "Theme",
     "roles",
     "themed",
