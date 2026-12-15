@@ -12,7 +12,7 @@ from mujoco import _structs as structs
 from mjnax.env import registry
 from mjnax.env.physics import spec_of
 from mjnax.render import render
-from mjnax.viz import Component, Floor, Horizon, RoleRules, Theme, roles, themed
+from mjnax.viz import Component, Floor, Horizon, Lanes, RoleRules, Theme, roles, themed
 
 THEME = Theme.bundled()
 
@@ -168,8 +168,10 @@ def test_components_leave_their_input_as_it_is(name):
     assert theme.light is not None
     mj_model = registry.recipe(name).mj_model
     restyled = theme.apply(mj_model)
-    for component in (Horizon(), Floor(), theme.light):
-        given = restyled
+    floored = Floor().apply(restyled)
+    components = (Horizon(), Floor(), theme.light, Lanes(start=-1.0, stop=1.0))
+    givens = (restyled, restyled, restyled, floored)
+    for component, given in zip(components, givens, strict=True):
         before = spec_of(given).to_xml()
         result = component.apply(given)
         assert result is not given
@@ -234,7 +236,7 @@ def test_key_light_of_a_custom_theme(tmp_path):
 @pytest.mark.parametrize("name", registry.names())
 def test_scene_is_posed_by_the_original_states(name):
     mj_model = registry.recipe(name).mj_model
-    look = _scene(mj_model)
+    look = _scene(mj_model, Lanes(start=-2.0, stop=2.0))
     for size in ("nq", "nv", "nbody", "njnt", "nmocap", "ncam"):
         assert getattr(look, size) == getattr(mj_model, size)
     rng = np.random.default_rng(0)
@@ -244,6 +246,45 @@ def test_scene_is_posed_by_the_original_states(name):
     functions.mj_forward(look, look_data)
     np.testing.assert_allclose(look_data.xpos, data.xpos, atol=1e-12)
     np.testing.assert_allclose(look.stat.extent, mj_model.stat.extent)
+
+
+def test_lanes_draw_dashes_on_the_ground():
+    mj_model = registry.recipe("gymnasium/Ant-v5").mj_model
+    qpos = mj_model.qpos0[None]
+    lanes = Lanes(start=-3.0, stop=3.0)
+    marked, plain = _scene(mj_model, lanes), _scene(mj_model)
+    assert marked.ngeom == plain.ngeom + len(lanes.dashes())
+    assert not np.array_equal(render(marked, qpos, 48, 64), render(plain, qpos, 48, 64))
+    pendulum = registry.recipe("gymnasium/InvertedPendulum-v5").mj_model
+    with pytest.raises(ValueError, match="lanes need ground"):
+        _compose(pendulum, Theme.load(), lanes)
+
+
+def test_lanes_fit_follows_a_straight_path():
+    t = np.linspace(0.0, 10.0, 50)
+    xy = np.stack([3.0 + t * np.cos(0.4), -2.0 + t * np.sin(0.4)], 1)
+    lanes = Lanes.fit(xy, width=1.5, margin=2.0)
+    assert lanes.width == 1.5
+    np.testing.assert_allclose(lanes.heading, 0.4, atol=1e-9)
+    offset = np.asarray(lanes.origin) - np.array([3.0, -2.0])
+    np.testing.assert_allclose(np.cos(0.4) * offset[1] - np.sin(0.4) * offset[0], 0.0, atol=1e-9)
+    np.testing.assert_allclose((lanes.start, lanes.stop), (-7.0, 7.0), atol=1e-9)
+
+
+def test_lanes_fit_keeps_a_given_heading():
+    xy = np.array([[0.0, 1.0], [1.0, 1.4], [2.0, 0.6]])
+    lanes = Lanes.fit(xy, heading=0.0)
+    assert lanes.heading == 0.0
+    np.testing.assert_allclose(lanes.origin, (1.0, 1.0))
+
+
+def test_lanes_place_dashes_either_side_of_the_path():
+    lanes = Lanes(width=2.0, heading=np.pi / 2, start=-3.0, stop=3.0, dash=1.0, gap=0.5)
+    dashes = lanes.dashes()
+    np.testing.assert_allclose(dashes[0::2, 0], 1.0, atol=1e-12)
+    np.testing.assert_allclose(dashes[1::2, 0], -1.0, atol=1e-12)
+    np.testing.assert_allclose(np.diff(dashes[0::2, 1]), 1.5)
+    assert dashes[:, 1].min() >= -3.0 - 1.5 and dashes[:, 1].max() <= 3.0 + 1.5
 
 
 def test_roles_follow_given_rules():

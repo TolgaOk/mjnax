@@ -34,6 +34,7 @@ camera, so that grounds look alike from horizontal and top-down cameras.
     <material name="effector" rgba="0.50 0.25 0.19 1" specular="0.3" shininess="0.4"/>
     <material name="object" rgba="0.25 0.41 0.49 1" specular="0.3" shininess="0.4"/>
     <material name="target" rgba="0.33 0.62 0.55 1" specular="0.3" shininess="0.4"/>
+    <material name="lane" rgba="0.68 0.67 0.66 1" specular="0.2" shininess="0.3"/>
   </asset>
 
   <worldbody>

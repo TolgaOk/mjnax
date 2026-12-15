@@ -1,4 +1,4 @@
-"""Visual components that add static scenery to a model: lights and ground.
+"""Visual components that add static scenery to a model: lights, ground, and lanes.
 
 They add static geoms and lights that collide with nothing and keep bodies, joints,
 mocap bodies, cameras, and the model's centre and extent, so that every state of the
@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Protocol
 
+import chex
 import numpy as np
 from mujoco import _enums as enums
 from mujoco import _functions as functions
@@ -80,6 +81,109 @@ class KeyLight:
         added.pos = self.position(center, extent)
         added.dir = self.direction
         added.diffuse, added.ambient, added.specular = self.diffuse, self.ambient, self.specular
+        return compile_model(spec)
+
+
+@dataclasses.dataclass(frozen=True)
+class Lanes:
+    """Two dashed lane lines on the ground, either side of a straight locomotion path.
+
+    Attributes:
+        width: Distance between the lines.
+        origin: A point ``(x, y)`` of the path.
+        heading: Direction of the path, in radians from the x axis.
+        start: Where the dashes begin, as a distance from ``origin`` along the path.
+        stop: Where the dashes end, as a distance from ``origin`` along the path.
+        line: Width of a line.
+        dash: Length of a dash.
+        gap: Length of the gap between dashes.
+        material: Material of the dashes.
+        ground: Material of the ground that the dashes lie on.
+    """
+
+    width: float = 2.0
+    origin: tuple[float, float] = (0.0, 0.0)
+    heading: float = 0.0
+    start: float = -60.0
+    stop: float = 60.0
+    line: float = 0.12
+    dash: float = 1.0
+    gap: float = 0.5
+    material: str = "theme/lane"
+    ground: str = "theme/ground"
+
+    @classmethod
+    def fit(
+        cls,
+        xy: chex.Array,
+        width: float = 2.0,
+        heading: float | None = None,
+        margin: float = 60.0,
+    ) -> Lanes:
+        """Lanes through the mean of planar positions, shape ``(T, 2)``, from ``margin``
+        before to ``margin`` beyond them.
+
+        Args:
+            xy: Planar positions of the path, such as a free root's ``qpos[:, :2]``.
+            width: Distance between the lines.
+            heading: Direction of the lanes, such as the one a task rewards; the
+                direction that best fits the positions if ``None``.
+            margin: Length of the lanes before and beyond the positions.
+
+        Returns:
+            The lanes.
+        """
+        xy = np.asarray(xy, dtype=float)
+        origin = xy.mean(0)
+        if heading is None:
+            direction = np.linalg.svd(xy - origin)[2][0]
+            if np.dot(direction, xy[-1] - xy[0]) < 0:
+                direction = -direction
+            heading = float(np.arctan2(direction[1], direction[0]))
+        along = (xy - origin) @ np.array([np.cos(heading), np.sin(heading)])
+        return cls(
+            width,
+            (float(origin[0]), float(origin[1])),
+            heading,
+            float(along.min() - margin),
+            float(along.max() + margin),
+        )
+
+    @property
+    def quat(self) -> np.ndarray:
+        """Orientation of a dash, turning the x axis to the heading."""
+        return np.array([np.cos(self.heading / 2), 0.0, 0.0, np.sin(self.heading / 2)])
+
+    def dashes(self) -> np.ndarray:
+        """Planar centres of the dashes from ``start`` to ``stop``, both lines' dashes
+        alternating, shape ``(N, 2)``."""
+        along = np.array([np.cos(self.heading), np.sin(self.heading)])
+        across = np.array([-along[1], along[0]])
+        period = self.dash + self.gap
+        first = np.floor(self.start / period) * period
+        middles = (
+            np.asarray(self.origin)
+            + (np.arange(first, self.stop, period) + self.dash / 2)[:, None] * along
+        )
+        offsets = np.array([-self.width / 2, self.width / 2])[:, None] * across
+        return (middles[:, None, :] + offsets[None]).reshape(-1, 2)
+
+    def apply(self, mj_model: structs.MjModel, /) -> structs.MjModel:
+        """A copy of a model compiled by mjnax with the dashes added to the world, on the
+        first ground plane; ``mj_model`` is not modified.
+
+        Raises:
+            ValueError: If the model has no ground plane, such as one added by ``Floor``.
+        """
+        spec = spec_of(mj_model)
+        _pin_statistics(spec, mj_model)
+        heights = _grounds(mj_model, self.ground)[1]
+        if not heights:
+            raise ValueError("lanes need ground: a model with ground, or a Floor first")
+        size = np.array([self.dash / 2, self.line / 2, 1e-3])
+        for xy in self.dashes():
+            pos = np.array([*xy, heights[0] + 2e-3])
+            _add_static_geom(spec, enums.mjtGeom.mjGEOM_BOX, size, pos, self.material, self.quat)
         return compile_model(spec)
 
 
