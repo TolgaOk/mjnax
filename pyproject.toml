@@ -75,6 +75,10 @@ reference = [
     "gymnasium[mujoco]==1.4.0",
     "playground==0.2.0",
 ]
+scripts = [
+    "pyarrow==26.0.1",
+    "tyro==1.0.17",
+]
 
 [tool.uv]
 default-groups = ["dev", "reference"]
