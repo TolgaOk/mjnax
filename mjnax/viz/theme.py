@@ -123,30 +123,3 @@ def _copy_visual(spec: specs.MjSpec, look: specs.MjSpec) -> None:
     spec.visual.rgba.haze = look.visual.rgba.haze
     spec.visual.rgba.constraint = look.visual.rgba.constraint
     spec.visual.quality.shadowsize = look.visual.quality.shadowsize
-
-
-def themed(mj_model: structs.MjModel, theme: Theme | None = None) -> structs.MjModel:
-    """A copy of a model compiled by mjnax with a theme's look and its own structure.
-
-    Applies the theme alone, so that the themed model simulates exactly like the
-    original; in a model without lights, the headlight also takes the key light's
-    diffuse colour, since no ``KeyLight`` is added.
-
-    Args:
-        mj_model: Model compiled by mjnax, such as ``mjnax.env.recipe(name).mj_model``;
-            not modified.
-        theme: The theme, ``Theme.load()`` if ``None``.
-
-    Returns:
-        The themed model.
-
-    Raises:
-        ValueError: If mjnax did not compile the model.
-    """
-    look = Theme.load() if theme is None else theme
-    restyled = look.apply(mj_model)
-    if look.light is None or restyled.nlight:
-        return restyled
-    spec = spec_of(restyled)
-    spec.visual.headlight.diffuse = spec.visual.headlight.diffuse + look.light.diffuse
-    return compile_model(spec)

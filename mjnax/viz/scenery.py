@@ -71,10 +71,8 @@ class KeyLight:
 
     def apply(self, mj_model: structs.MjModel, /) -> structs.MjModel:
         """A copy of a model compiled by mjnax with the light added to the world, placed
-        by ``position``, if the model has no lights; ``mj_model`` is not modified."""
+        by ``position``; ``mj_model`` is not modified."""
         spec = spec_of(mj_model)
-        if spec.lights:
-            return compile_model(spec)
         center, extent = _pin_statistics(spec, mj_model)
         added = spec.worldbody.add_light()
         added.type, added.castshadow = self.type, self.castshadow
@@ -97,8 +95,8 @@ class Lanes:
         line: Width of a line.
         dash: Length of a dash.
         gap: Length of the gap between dashes.
+        height: Height of the ground that the dashes lie on.
         material: Material of the dashes.
-        ground: Material of the ground that the dashes lie on.
     """
 
     width: float = 2.0
@@ -109,8 +107,8 @@ class Lanes:
     line: float = 0.12
     dash: float = 1.0
     gap: float = 0.5
+    height: float = 0.0
     material: str = "theme/lane"
-    ground: str = "theme/ground"
 
     @classmethod
     def fit(
@@ -119,6 +117,7 @@ class Lanes:
         width: float = 2.0,
         heading: float | None = None,
         margin: float = 60.0,
+        height: float = 0.0,
     ) -> Lanes:
         """Lanes through the mean of planar positions, shape ``(T, 2)``, from ``margin``
         before to ``margin`` beyond them.
@@ -129,6 +128,7 @@ class Lanes:
             heading: Direction of the lanes, such as the one a task rewards; the
                 direction that best fits the positions if ``None``.
             margin: Length of the lanes before and beyond the positions.
+            height: Height of the ground that the dashes lie on.
 
         Returns:
             The lanes.
@@ -147,6 +147,7 @@ class Lanes:
             heading,
             float(along.min() - margin),
             float(along.max() + margin),
+            height=height,
         )
 
     @property
@@ -169,20 +170,13 @@ class Lanes:
         return (middles[:, None, :] + offsets[None]).reshape(-1, 2)
 
     def apply(self, mj_model: structs.MjModel, /) -> structs.MjModel:
-        """A copy of a model compiled by mjnax with the dashes added to the world, on the
-        first ground plane; ``mj_model`` is not modified.
-
-        Raises:
-            ValueError: If the model has no ground plane, such as one added by ``Floor``.
-        """
+        """A copy of a model compiled by mjnax with the dashes added to the world at
+        ``height``; ``mj_model`` is not modified."""
         spec = spec_of(mj_model)
         _pin_statistics(spec, mj_model)
-        heights = _grounds(mj_model, self.ground)[1]
-        if not heights:
-            raise ValueError("lanes need ground: a model with ground, or a Floor first")
         size = np.array([self.dash / 2, self.line / 2, 1e-3])
         for xy in self.dashes():
-            pos = np.array([*xy, heights[0] + 2e-3])
+            pos = np.array([*xy, self.height + 2e-3])
             _add_static_geom(spec, enums.mjtGeom.mjGEOM_BOX, size, pos, self.material, self.quat)
         return compile_model(spec)
 
@@ -209,24 +203,22 @@ class Horizon:
 
 @dataclasses.dataclass(frozen=True)
 class Floor:
-    """An infinite floor plane under a model without ground.
+    """An infinite floor plane.
 
     Attributes:
         height: Height of the floor, such as the lowest point of a trajectory; the
             lowest point of the reference pose if ``None``.
-        material: Material of the floor, and of the ground that makes it unneeded.
+        material: Material of the floor.
     """
 
     height: float | None = None
     material: str = "theme/ground"
 
     def apply(self, mj_model: structs.MjModel, /) -> structs.MjModel:
-        """A copy of a model compiled by mjnax with the floor added to the world if the
-        model has no ground; ``mj_model`` is not modified."""
+        """A copy of a model compiled by mjnax with the floor added to the world;
+        ``mj_model`` is not modified."""
         spec = spec_of(mj_model)
         center, extent = _pin_statistics(spec, mj_model)
-        if _grounds(mj_model, self.material)[0]:
-            return compile_model(spec)
         height = self.height
         if height is None:
             mj_data = structs.MjData(mj_model)
