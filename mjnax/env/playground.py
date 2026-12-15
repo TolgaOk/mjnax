@@ -69,16 +69,13 @@ def _text(xml: str) -> str:
 
 def _compile(text: str, sim_dt: float) -> structs.MjModel:
     """Compile model text with the shared includes at the physics timestep."""
-    mj_model = structs.MjModel.from_xml_string(text, _common())
-    mj_model.opt.timestep = sim_dt
-    return mj_model
+    return _compile_spec(specs.MjSpec.from_string(text, _common()), sim_dt)
 
 
 def _compile_spec(spec: specs.MjSpec, sim_dt: float) -> structs.MjModel:
     """Compile an edited model specification at the physics timestep."""
-    mj_model = spec.compile()
-    mj_model.opt.timestep = sim_dt
-    return mj_model
+    spec.option.timestep = sim_dt
+    return physics.compile_model(spec)
 
 
 def _frame_skip(task: Any) -> int:
@@ -655,14 +652,14 @@ class CheetahRun:
 
 def _finger_model(task: Any) -> structs.MjModel:
     """Spin hides the target and tip and damps the hinge; Turn sizes the target."""
-    if task.target_radius is None:
-        mj_model = _compile(_text("finger.xml"), task.sim_dt)
-        mj_model.site_rgba[mj_model.site("target").id, 3] = 0
-        mj_model.site_rgba[mj_model.site("tip").id, 3] = 0
-        mj_model.dof_damping[mj_model.joint("hinge").id] = 0.03
-        return mj_model
     spec = specs.MjSpec.from_string(_text("finger.xml"), _common())
-    next(site for site in spec.sites if site.name == "target").size[0] = task.target_radius
+    target = next(site for site in spec.sites if site.name == "target")
+    if task.target_radius is None:
+        target.rgba[3] = 0
+        next(site for site in spec.sites if site.name == "tip").rgba[3] = 0
+        next(joint for joint in spec.joints if joint.name == "hinge").damping[0] = 0.03
+    else:
+        target.size[0] = task.target_radius
     return _compile_spec(spec, task.sim_dt)
 
 

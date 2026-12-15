@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import jax.random as jrd
 from mujoco import _enums as enums
+from mujoco import _specs as specs
 from mujoco import _structs as structs
 
 from mjnax.env import physics
@@ -42,9 +43,9 @@ type Solver = Literal["pgs", "cg", "newton"]
 
 def _load(xml: str, solver: Solver) -> structs.MjModel:
     """Load a v5 model with its constraint solver set."""
-    mj_model = physics.load(_ASSETS / xml)
-    mj_model.opt.solver = _SOLVERS[solver]
-    return mj_model
+    spec = specs.MjSpec.from_file(str(_ASSETS / xml))
+    spec.option.solver = _SOLVERS[solver]
+    return physics.compile_model(spec)
 
 
 def _physics(task: Any, contact_forces: bool = False) -> Physics[Data]:
