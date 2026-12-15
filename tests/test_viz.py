@@ -8,11 +8,12 @@ from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _specs as specs
 from mujoco import _structs as structs
+from mujoco.renderer import Renderer
 
 from mjnax.env import registry
 from mjnax.env.physics import spec_of
 from mjnax.render import render
-from mjnax.viz import Component, Floor, Horizon, Lanes, RoleRules, Theme, roles, themed
+from mjnax.viz import Component, Floor, Horizon, Lanes, Orbit, RoleRules, Theme, roles, themed
 
 THEME = Theme.bundled()
 
@@ -300,3 +301,46 @@ def test_themes_take_their_prefix():
     look = themed(registry.recipe("gymnasium/Hopper-v5").mj_model, Theme.load(prefix="look/"))
     names = {look.material(matid).name for matid in look.geom_matid}
     assert names == {"look/ground", "look/agent"}
+
+
+def _photo(
+    mj_model: structs.MjModel, qpos: np.ndarray, camera: str | structs.MjvCamera
+) -> np.ndarray:
+    """A 64 x 64 frame of a pose through a camera."""
+    mj_data = structs.MjData(mj_model)
+    mj_data.qpos[:] = qpos
+    functions.mj_forward(mj_model, mj_data)
+    with Renderer(mj_model, height=64, width=64) as renderer:
+        renderer.update_scene(mj_data, camera=camera)
+        return renderer.render().astype(int)
+
+
+@pytest.mark.parametrize("target", [(0.1, -0.2, 0.3), "torso"])
+def test_orbit_sees_what_mujocos_camera_sees(target):
+    mj_model = registry.recipe("gymnasium/Ant-v5").mj_model
+    orbit = Orbit(
+        target, distance=3.0, azimuth=60.0, elevation=-30.0, fovy=mj_model.vis.global_.fovy
+    )
+    look = orbit.apply(mj_model)
+    camera = structs.MjvCamera()
+    camera.distance, camera.azimuth, camera.elevation = 3.0, 60.0, -30.0
+    if isinstance(target, str):
+        camera.type = enums.mjtCamera.mjCAMERA_TRACKING
+        camera.trackbodyid = look.body(target).id
+    else:
+        camera.type = enums.mjtCamera.mjCAMERA_FREE
+        camera.lookat[:] = target
+    qpos = mj_model.qpos0.copy()
+    qpos[:2] = (1.5, -0.5)
+    assert np.abs(_photo(look, qpos, "view") - _photo(look, qpos, camera)).mean() < 0.5
+
+
+def test_orbit_keeps_the_names_of_cameras():
+    mj_model = registry.recipe("gymnasium/Humanoid-v5").mj_model
+    look = Orbit("torso", name="side").apply(mj_model)
+    assert look.ncam == mj_model.ncam + 1
+    names = [mj_model.camera(i).name for i in range(mj_model.ncam)]
+    assert [
+        name for name in (look.camera(i).name for i in range(look.ncam)) if name != "side"
+    ] == names
+    assert look.cam_fovy[look.camera("side").id] == 45.0
