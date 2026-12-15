@@ -10,8 +10,9 @@ from mujoco import _specs as specs
 from mujoco import _structs as structs
 
 from mjnax.env import registry
+from mjnax.env.physics import spec_of
 from mjnax.render import render
-from mjnax.viz import Component, RoleRules, Theme, roles, themed
+from mjnax.viz import Component, Floor, Horizon, RoleRules, Theme, roles, themed
 
 THEME = Theme.bundled()
 
@@ -155,6 +156,58 @@ def _compose(mj_model: structs.MjModel, *components: Component | None) -> struct
     return mj_model
 
 
+def _scene(mj_model: structs.MjModel, *extra: Component) -> structs.MjModel:
+    """The bundled theme with the horizon, a floor, the key light, and extra components."""
+    theme = Theme.load()
+    return _compose(mj_model, theme, Horizon(), Floor(), theme.light, *extra)
+
+
+@pytest.mark.parametrize("name", ["gymnasium/Ant-v5", "gymnasium/InvertedPendulum-v5"])
+def test_components_leave_their_input_as_it_is(name):
+    theme = Theme.load()
+    assert theme.light is not None
+    mj_model = registry.recipe(name).mj_model
+    restyled = theme.apply(mj_model)
+    for component in (Horizon(), Floor(), theme.light):
+        given = restyled
+        before = spec_of(given).to_xml()
+        result = component.apply(given)
+        assert result is not given
+        assert spec_of(result) is not None
+        assert spec_of(given).to_xml() == before
+    assert spec_of(mj_model).to_xml() != spec_of(restyled).to_xml()
+
+
+def test_floor_goes_only_under_models_without_ground():
+    bare = registry.recipe("gymnasium/InvertedPendulum-v5").mj_model
+    qpos = np.zeros((1, bare.nq))
+    floored, plain = _compose(bare, Theme.load(), Floor()), _compose(bare, Theme.load())
+    assert floored.ngeom == plain.ngeom + 1
+    assert not np.array_equal(render(floored, qpos, 32, 48), render(plain, qpos, 32, 48))
+    cheetah = registry.recipe("gymnasium/HalfCheetah-v5").mj_model
+    assert _compose(cheetah, Theme.load(), Floor()).ngeom == themed(cheetah).ngeom
+
+
+def test_floor_takes_a_given_height():
+    bare = registry.recipe("gymnasium/InvertedPendulum-v5").mj_model
+    low = _compose(bare, Theme.load(), Floor(height=-0.5))
+    floor = np.flatnonzero(low.geom_type == enums.mjtGeom.mjGEOM_PLANE)
+    assert len(floor) == 1
+    assert low.geom_pos[floor[0], 2] == -0.5
+
+
+def test_horizon_draws_the_ground_to_the_horizon():
+    mj_model = registry.recipe("gymnasium/HalfCheetah-v5").mj_model
+    qpos = np.zeros((1, mj_model.nq))
+    qpos[0, 0] = 90.0
+    wide, bare = _compose(mj_model, Theme.load(), Horizon()), _compose(mj_model, Theme.load())
+    near = render(wide, np.zeros((1, mj_model.nq)), height=32, width=48, camera=0)
+    far = render(wide, qpos, height=32, width=48, camera=0)
+    np.testing.assert_allclose(far[0, -4:], near[0, -4:], atol=2)
+    edge = render(bare, qpos, height=32, width=48, camera=0)
+    assert np.abs(edge[0, -4:].astype(int) - near[0, -4:]).max() > 2
+
+
 def test_key_light_lights_only_models_without_lights():
     theme = Theme.load()
     assert theme.light is not None
@@ -176,6 +229,21 @@ def test_key_light_of_a_custom_theme(tmp_path):
     theme = Theme.load(path)
     look = _compose(registry.recipe("gymnasium/InvertedPendulum-v5").mj_model, theme, theme.light)
     np.testing.assert_allclose(look.light_diffuse[0], (0.3, 0.2, 0.1))
+
+
+@pytest.mark.parametrize("name", registry.names())
+def test_scene_is_posed_by_the_original_states(name):
+    mj_model = registry.recipe(name).mj_model
+    look = _scene(mj_model)
+    for size in ("nq", "nv", "nbody", "njnt", "nmocap", "ncam"):
+        assert getattr(look, size) == getattr(mj_model, size)
+    rng = np.random.default_rng(0)
+    data, look_data = structs.MjData(mj_model), structs.MjData(look)
+    data.qpos[:] = look_data.qpos[:] = mj_model.qpos0 + rng.normal(0, 0.1, mj_model.nq)
+    functions.mj_forward(mj_model, data)
+    functions.mj_forward(look, look_data)
+    np.testing.assert_allclose(look_data.xpos, data.xpos, atol=1e-12)
+    np.testing.assert_allclose(look.stat.extent, mj_model.stat.extent)
 
 
 def test_roles_follow_given_rules():

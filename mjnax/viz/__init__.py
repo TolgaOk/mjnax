@@ -6,25 +6,30 @@ returns a new model with them, leaving the given one as it is:
 
 >>> mj_model = env.physics.mj_model
 >>> theme = Theme.load()  # the bundled theme, which has a key light
->>> for component in (theme, theme.light):
+>>> for component in (theme, Horizon(), Floor(), theme.light):
 ...     mj_model = component.apply(mj_model)
 
 1. ``Theme`` reads ``mjnax/assets/theme.xml``, one material per role, the sky, the
-   ground, and a ``KeyLight``, and restyles a model by the ``roles`` of its geoms.
-2. ``KeyLight`` lights a model without lights.
+   ground, and a ``KeyLight``, and restyles a model by the ``roles`` of its geoms. It
+   comes first: the other components find the ground by its material.
+2. ``Horizon`` draws the ground to the horizon, ``Floor`` adds a floor under a model
+   without ground, and ``KeyLight`` lights a model without lights.
 
 Only ``Theme`` keeps the structure, so that the model simulates like the original;
-``themed`` applies it alone. ``KeyLight`` adds a light and keeps bodies, joints, mocap
-bodies, and cameras, so that every state of the original poses the model, for rendering
-and viewing.
+``themed`` applies it alone. The others add static geoms and lights that collide with
+nothing and keep bodies, joints, mocap bodies, and cameras, so that every state of the
+original poses the model, for rendering and viewing. Whatever a component depends on
+in the motion, such as a floor's height, is computed outside and passed in.
 """
 
 from mjnax.viz.roles import Role, RoleRules, roles
-from mjnax.viz.scenery import Component, KeyLight
+from mjnax.viz.scenery import Component, Floor, Horizon, KeyLight
 from mjnax.viz.theme import Theme, themed
 
 __all__ = [
     "Component",
+    "Floor",
+    "Horizon",
     "KeyLight",
     "Role",
     "RoleRules",
