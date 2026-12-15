@@ -1,4 +1,4 @@
-"""Tests of the physics backends, environment, registry, and rendering."""
+"""Tests of the physics backends, environment, and registry."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from mujoco.mjx.warp import types as warp_types
 
 from mjnax.env import physics, registry
 from mjnax.env.env import Box, Env, Physics, Spec, check_space
-from mjnax.render import render
 
 ASSET = Path(__file__).parents[1] / "mjnax" / "assets" / "pendulum.xml"
 WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
@@ -403,10 +402,3 @@ def test_recipe_model_compiles_from_its_spec(name):
 def test_spec_of_needs_a_model_compiled_by_mjnax():
     with pytest.raises(ValueError, match="not compiled by mjnax"):
         physics.spec_of(structs.MjModel.from_xml_string("<mujoco/>"))
-
-
-def test_render_returns_one_frame_per_position():
-    qpos = np.linspace(0.0, np.pi, 3)[:, None]
-    frames = render(physics.load(ASSET), qpos, height=32, width=48)
-    assert frames.shape == (3, 32, 48, 3)
-    assert frames.dtype == np.uint8

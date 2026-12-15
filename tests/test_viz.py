@@ -12,7 +12,6 @@ from mujoco.renderer import Renderer
 
 from mjnax.env import registry
 from mjnax.env.physics import spec_of
-from mjnax.render import render
 from mjnax.viz import Component, Floor, Horizon, Lanes, Orbit, Theme, roles
 
 THEME = Theme.bundled()
@@ -47,6 +46,22 @@ def _roles(name: str) -> dict[str, str]:
     """Role of every named geom of a registered environment."""
     mj_model = registry.recipe(name).mj_model
     return {mj_model.geom(i).name: role for i, role in enumerate(roles(mj_model))}
+
+
+def _photo(
+    mj_model: structs.MjModel,
+    qpos: np.ndarray,
+    camera: int | str | structs.MjvCamera = -1,
+    height: int = 64,
+    width: int = 64,
+) -> np.ndarray:
+    """One frame of a pose through a camera."""
+    mj_data = structs.MjData(mj_model)
+    mj_data.qpos[:] = qpos
+    functions.mj_forward(mj_model, mj_data)
+    with Renderer(mj_model, height=height, width=width) as renderer:
+        renderer.update_scene(mj_data, camera=camera)
+        return renderer.render().astype(int)
 
 
 @pytest.mark.parametrize("name", registry.names())
@@ -124,12 +139,11 @@ def test_roles_follow_structure_and_names():
     assert cartpole["cpole"] == "agent"
 
 
-def test_render_draws_restyled_models():
+def test_theme_changes_how_a_model_looks():
     recipe = registry.recipe("mjnax/Pendulum-v0")
-    qpos = np.zeros((1, recipe.mj_model.nq))
-    plain = render(recipe.mj_model, qpos, height=32, width=48)
-    look = render(Theme.load().apply(recipe.mj_model), qpos, height=32, width=48)
-    assert look.shape == plain.shape
+    qpos = np.zeros(recipe.mj_model.nq)
+    plain = _photo(recipe.mj_model, qpos)
+    look = _photo(Theme.load().apply(recipe.mj_model), qpos)
     assert not np.array_equal(look, plain)
 
 
@@ -177,10 +191,10 @@ def test_components_leave_their_input_as_it_is(name):
 
 def test_floor_adds_a_plane_to_any_model():
     bare = registry.recipe("gymnasium/InvertedPendulum-v5").mj_model
-    qpos = np.zeros((1, bare.nq))
+    qpos = np.zeros(bare.nq)
     floored, plain = _compose(bare, Theme.load(), Floor()), _compose(bare, Theme.load())
     assert floored.ngeom == plain.ngeom + 1
-    assert not np.array_equal(render(floored, qpos, 32, 48), render(plain, qpos, 32, 48))
+    assert not np.array_equal(_photo(floored, qpos), _photo(plain, qpos))
     cheetah = registry.recipe("gymnasium/HalfCheetah-v5").mj_model
     assert _compose(cheetah, Theme.load(), Floor()).ngeom == cheetah.ngeom + 1
 
@@ -195,14 +209,14 @@ def test_floor_takes_a_given_height():
 
 def test_horizon_draws_the_ground_to_the_horizon():
     mj_model = registry.recipe("gymnasium/HalfCheetah-v5").mj_model
-    qpos = np.zeros((1, mj_model.nq))
-    qpos[0, 0] = 90.0
+    qpos = np.zeros(mj_model.nq)
+    qpos[0] = 90.0
     wide, bare = _compose(mj_model, Theme.load(), Horizon()), _compose(mj_model, Theme.load())
-    near = render(wide, np.zeros((1, mj_model.nq)), height=32, width=48, camera=0)
-    far = render(wide, qpos, height=32, width=48, camera=0)
-    np.testing.assert_allclose(far[0, -4:], near[0, -4:], atol=2)
-    edge = render(bare, qpos, height=32, width=48, camera=0)
-    assert np.abs(edge[0, -4:].astype(int) - near[0, -4:]).max() > 2
+    near = _photo(wide, np.zeros(mj_model.nq), 0, 32, 48)
+    far = _photo(wide, qpos, 0, 32, 48)
+    np.testing.assert_allclose(far[-4:], near[-4:], atol=2)
+    edge = _photo(bare, qpos, 0, 32, 48)
+    assert np.abs(edge[-4:] - near[-4:]).max() > 2
 
 
 def test_key_light_adds_a_light_to_any_model():
@@ -245,11 +259,11 @@ def test_scene_is_posed_by_the_original_states(name):
 
 def test_lanes_draw_dashes_on_the_ground():
     mj_model = registry.recipe("gymnasium/Ant-v5").mj_model
-    qpos = mj_model.qpos0[None]
+    qpos = mj_model.qpos0
     lanes = Lanes(start=-3.0, stop=3.0)
     marked, plain = _scene(mj_model, lanes), _scene(mj_model)
     assert marked.ngeom == plain.ngeom + len(lanes.dashes())
-    assert not np.array_equal(render(marked, qpos, 48, 64), render(plain, qpos, 48, 64))
+    assert not np.array_equal(_photo(marked, qpos, -1, 48, 64), _photo(plain, qpos, -1, 48, 64))
     raised = _scene(mj_model, Lanes(start=-3.0, stop=3.0, height=0.5))
     first = int(np.flatnonzero(marked.geom_matid == marked.material("theme/lane").id)[0])
     assert raised.geom_pos[first, 2] - marked.geom_pos[first, 2] == pytest.approx(0.5)
@@ -286,18 +300,6 @@ def test_themes_take_their_prefix():
     look = Theme.load(prefix="look/").apply(registry.recipe("gymnasium/Hopper-v5").mj_model)
     names = {look.material(matid).name for matid in look.geom_matid}
     assert names == {"look/ground", "look/agent"}
-
-
-def _photo(
-    mj_model: structs.MjModel, qpos: np.ndarray, camera: str | structs.MjvCamera
-) -> np.ndarray:
-    """A 64 x 64 frame of a pose through a camera."""
-    mj_data = structs.MjData(mj_model)
-    mj_data.qpos[:] = qpos
-    functions.mj_forward(mj_model, mj_data)
-    with Renderer(mj_model, height=64, width=64) as renderer:
-        renderer.update_scene(mj_data, camera=camera)
-        return renderer.render().astype(int)
 
 
 @pytest.mark.parametrize("target", [(0.1, -0.2, 0.3), "torso"])
