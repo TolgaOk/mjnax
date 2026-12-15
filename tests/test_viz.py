@@ -1,0 +1,193 @@
+"""Tests of the visual components for human-facing renders."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from mujoco import _enums as enums
+from mujoco import _functions as functions
+from mujoco import _specs as specs
+from mujoco import _structs as structs
+
+from mjnax.env import registry
+from mjnax.render import render
+from mjnax.viz import Component, RoleRules, Theme, roles, themed
+
+THEME = Theme.bundled()
+
+SIZES = (
+    "nq",
+    "nv",
+    "nu",
+    "na",
+    "nbody",
+    "njnt",
+    "ngeom",
+    "nsite",
+    "ncam",
+    "nlight",
+    "nmocap",
+    "nsensordata",
+    "ntendon",
+    "nwrap",
+    "neq",
+)
+
+
+def _model_bytes(mj_model: structs.MjModel) -> bytes:
+    """Binary serialization of a model."""
+    buffer = np.zeros(functions.mj_sizeModel(mj_model), np.uint8)
+    functions.mj_saveModel(mj_model, None, buffer)
+    return buffer.tobytes()
+
+
+def _roles(name: str) -> dict[str, str]:
+    """Role of every named geom of a registered environment."""
+    mj_model = registry.recipe(name).mj_model
+    return {mj_model.geom(i).name: role for i, role in enumerate(roles(mj_model))}
+
+
+@pytest.mark.parametrize("name", registry.names())
+def test_themed_model_keeps_structure_and_simulation(name):
+    recipe = registry.recipe(name)
+    original, look = recipe.mj_model, themed(recipe.mj_model)
+    assert {s: getattr(look, s) for s in SIZES} == {s: getattr(original, s) for s in SIZES}
+    data, look_data = structs.MjData(original), structs.MjData(look)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        data.ctrl[:] = look_data.ctrl[:] = rng.uniform(-1, 1, original.nu)
+        functions.mj_step(original, data)
+        functions.mj_step(look, look_data)
+    for field in ("qpos", "qvel", "xpos", "sensordata"):
+        np.testing.assert_array_equal(getattr(look_data, field), getattr(data, field))
+
+
+def test_themed_does_not_modify_the_model():
+    mj_model = registry.recipe("gymnasium/Hopper-v5").mj_model
+    before = _model_bytes(mj_model)
+    themed(mj_model)
+    assert _model_bytes(mj_model) == before
+
+
+def test_themed_needs_a_model_compiled_by_mjnax():
+    with pytest.raises(ValueError, match="not compiled by mjnax"):
+        themed(structs.MjModel.from_xml_string("<mujoco/>"))
+
+
+def test_themed_replaces_the_skybox_and_assigns_role_materials():
+    look = themed(registry.recipe("playground/FingerTurnEasy").mj_model)
+    skyboxes = [
+        look.texture(i).name
+        for i in range(look.ntex)
+        if look.tex_type[i] == enums.mjtTexture.mjTEXTURE_SKYBOX
+    ]
+    assert skyboxes == ["theme/skybox"]
+    materials = {look.material(matid).name for matid in look.geom_matid}
+    assert materials <= {f"theme/{role}" for role in ("ground", "agent", "effector", "object")}
+    assert look.material(look.site_matid[look.site("target").id]).name == "theme/target"
+
+
+def test_themed_copies_the_constraint_colour():
+    look = themed(registry.recipe("playground/BallInCup").mj_model)
+    np.testing.assert_allclose(look.vis.rgba.constraint, [0.38, 0.39, 0.41, 1], atol=1e-6)
+
+
+def test_themed_lights_models_without_lights_by_the_headlight():
+    look = themed(registry.recipe("gymnasium/Reacher-v5").mj_model)
+    assert look.nlight == 0
+    np.testing.assert_allclose(look.vis.headlight.diffuse, 0.7)
+
+
+def test_themed_rejects_a_theme_with_two_lights(tmp_path):
+    text = THEME.read_text().replace("</worldbody>", '<light name="fill"/></worldbody>')
+    theme = tmp_path / "theme.xml"
+    theme.write_text(text)
+    with pytest.raises(ValueError, match="2 lights"):
+        Theme.load(theme)
+
+
+def test_roles_follow_structure_and_names():
+    assert set(_roles("gymnasium/Hopper-v5").values()) == {"ground", "agent"}
+    pusher = _roles("gymnasium/Pusher-v5")
+    pusher_model = registry.recipe("gymnasium/Pusher-v5").mj_model
+    bodies = {
+        pusher_model.body(pusher_model.geom_bodyid[i]).name: role
+        for i, role in enumerate(roles(pusher_model))
+    }
+    assert bodies["object"] == "object"
+    assert bodies["goal"] == "target"
+    assert pusher["table"] == "ground"
+    assert _roles("gymnasium/Reacher-v5")["target"] == "target"
+    assert _roles("playground/BallInCup")["ball"] == "object"
+    finger = _roles("playground/FingerSpin")
+    assert finger["cap1"] == "object"
+    assert finger["fingertip"] == "effector"
+    assert finger["proximal"] == "agent"
+    cartpole = _roles("mjnax/CartPole-v0")
+    assert cartpole["rail"] == "fixture"
+    assert cartpole["cpole"] == "agent"
+
+
+def test_render_draws_themed_models():
+    recipe = registry.recipe("mjnax/Pendulum-v0")
+    qpos = np.zeros((1, recipe.mj_model.nq))
+    plain = render(recipe.mj_model, qpos, height=32, width=48)
+    look = render(themed(recipe.mj_model), qpos, height=32, width=48)
+    assert look.shape == plain.shape
+    assert not np.array_equal(look, plain)
+
+
+@pytest.mark.parametrize("name", ["playground/BallInCup", "playground/WalkerWalk"])
+def test_themed_lights_face_the_model_centre(name):
+    look = themed(registry.recipe(name).mj_model)
+    data = structs.MjData(look)
+    functions.mj_forward(look, data)
+    for light in range(look.nlight):
+        offset = look.stat.center - data.light_xpos[light]
+        np.testing.assert_allclose(offset, look.stat.extent * data.light_xdir[light], atol=1e-9)
+
+
+def _compose(mj_model: structs.MjModel, *components: Component | None) -> structs.MjModel:
+    """Apply components to a model in order."""
+    for component in components:
+        if component is not None:
+            mj_model = component.apply(mj_model)
+    return mj_model
+
+
+def test_key_light_lights_only_models_without_lights():
+    theme = Theme.load()
+    assert theme.light is not None
+    bare = registry.recipe("gymnasium/InvertedPendulum-v5").mj_model
+    look = _compose(bare, theme, theme.light)
+    assert bare.nlight == 0 and look.nlight == 1
+    assert look.light_castshadow[0]
+    theme_headlight = specs.MjSpec.from_file(str(THEME)).visual.headlight.diffuse
+    np.testing.assert_allclose(look.vis.headlight.diffuse, theme_headlight, atol=1e-6)
+    walker = registry.recipe("playground/WalkerWalk").mj_model
+    assert _compose(walker, theme, theme.light).nlight == walker.nlight
+
+
+def test_key_light_of_a_custom_theme(tmp_path):
+    text = THEME.read_text().replace('diffuse="0.6 0.6 0.6"', 'diffuse="0.3 0.2 0.1"')
+    assert text != THEME.read_text()
+    path = tmp_path / "theme.xml"
+    path.write_text(text)
+    theme = Theme.load(path)
+    look = _compose(registry.recipe("gymnasium/InvertedPendulum-v5").mj_model, theme, theme.light)
+    np.testing.assert_allclose(look.light_diffuse[0], (0.3, 0.2, 0.1))
+
+
+def test_roles_follow_given_rules():
+    mj_model = registry.recipe("gymnasium/Reacher-v5").mj_model
+    names = [mj_model.geom(i).name for i in range(mj_model.ngeom)]
+    default = dict(zip(names, roles(mj_model), strict=True))
+    custom = dict(zip(names, roles(mj_model, RoleRules(target_words=())), strict=True))
+    assert default["target"] == "target"
+    assert custom["target"] != "target"
+
+
+def test_themes_take_their_prefix():
+    look = themed(registry.recipe("gymnasium/Hopper-v5").mj_model, Theme.load(prefix="look/"))
+    names = {look.material(matid).name for matid in look.geom_matid}
+    assert names == {"look/ground", "look/agent"}
