@@ -301,6 +301,18 @@ def test_warp_allocates_requested_buffers():
     assert (impl.naconmax, impl.njmax) == (7, 11)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_donating_data_keeps_its_inputs_and_init_usable(backend):
+    phys = backend(structs.MjModel.from_xml_string(CONTACT_XML))
+    qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
+    time = jnp.asarray(0.5, phys.init(qpos, qvel).time.dtype)
+    data = phys.replace(phys.init(qpos, qvel), time=time)
+    step = jax.jit(phys.step, static_argnums=2, donate_argnums=0)
+    jax.block_until_ready(step(data, jnp.zeros(phys.mj_model.nu), 1))
+    np.testing.assert_array_equal(phys.init(qpos, qvel).qpos, qpos)
+    assert float(time) == 0.5
+
+
 def test_warp_requires_buffer_sizes():
     with pytest.raises(TypeError, match="naconmax"):
         physics.MjxWarp(physics.load(ASSET))  # ty: ignore[missing-argument]

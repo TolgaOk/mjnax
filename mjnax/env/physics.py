@@ -250,9 +250,9 @@ def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) 
 
 
 def _mjx_replace(data: Data[mjx.Data], state: dict[str, chex.Array]) -> Data[mjx.Data]:
-    """Write state fields into MJX data without recomputing derived quantities."""
+    """Write copies of state fields into MJX data without recomputing derived quantities."""
     native = data.native
-    values = {k: jnp.asarray(v, getattr(native, k).dtype) for k, v in state.items()}
+    values = {k: jnp.array(v, getattr(native, k).dtype) for k, v in state.items()}
     return _mjx_view(native.replace(**values))
 
 
@@ -323,12 +323,15 @@ class Mjx:
             return mjx.put_model(self.mj_model, impl="jax")
 
     def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[mjx.Data]:
-        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
+        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``.
+
+        Copies the inputs, so that donating the result never deletes the caller's arrays.
+        """
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
         native = mjx.make_data(self.model, impl="jax")
         native = native.replace(
-            qpos=jnp.asarray(qpos, native.qpos.dtype), qvel=jnp.asarray(qvel, native.qvel.dtype)
+            qpos=jnp.array(qpos, native.qpos.dtype), qvel=jnp.array(qvel, native.qvel.dtype)
         )
         return _mjx_view(mjx.forward(self.model, native))
 
@@ -417,11 +420,15 @@ class MjxWarp:
             )
 
     def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[mjx.Data]:
-        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
+        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``.
+
+        Starts from a copy of the allocated buffers and of the inputs, so that donating
+        the result never deletes them.
+        """
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
-        native = self._blank.replace(
-            qpos=jnp.asarray(qpos, jnp.float32), qvel=jnp.asarray(qvel, jnp.float32)
+        native = jax.tree.map(jnp.copy, self._blank).replace(
+            qpos=jnp.array(qpos, jnp.float32), qvel=jnp.array(qvel, jnp.float32)
         )
         return _mjx_view(mjx.forward(self.model, native))
 
@@ -566,7 +573,7 @@ class Mujoco:
         """
         state = _state(time, mocap_pos, mocap_quat)
         return dataclasses.replace(
-            data, **{k: jnp.asarray(v, getattr(data, k).dtype) for k, v in state.items()}
+            data, **{k: jnp.array(v, getattr(data, k).dtype) for k, v in state.items()}
         )
 
     def where(
