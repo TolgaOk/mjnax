@@ -203,6 +203,11 @@ class Env[Data, Obs, Act]:
     ) -> tuple[Obs, Env.State[Data], jax.Array, jax.Array, jax.Array]:
         """Advance one control step under an action matching ``spec.act``.
 
+        Step inside ``jax.lax.scan``, or ``jax.jit`` the step with the state donated
+        (``donate_argnums=1``) when calling it from a Python loop. On ``MjxWarp``, Warp
+        replays a recorded graph only while the state's buffers keep their addresses;
+        without donation, it records the graph again on almost every call.
+
         Returns:
             The observation after the step, the next state, the reward, whether the
             episode terminated, and whether the environment truncated it.
