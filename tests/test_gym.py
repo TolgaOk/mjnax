@@ -10,7 +10,7 @@ from __future__ import annotations
 import functools
 import json
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -20,11 +20,13 @@ from mujoco import _functions as functions
 
 import mjnax.env
 from mjnax.env import gym, physics
-from mjnax.env.env import Box
+from mjnax.env.env import Box, Env
 
 GOLDEN = json.loads((Path(__file__).parent / "data" / "mujoco210.json").read_text())
 RECIPES = {recipe.name: recipe for recipe in gym.RECIPES}
 NAMES = list(RECIPES)
+#: Tasks that integrate a free joint with RK4, which MuJoCo 4.0 made fourth order.
+NEEDS_ENGINE = {"gym/Ant-v2"}
 SHAPES = {
     "gym/Hopper-v2": (11, 3),
     "gym/Walker2d-v2": (17, 6),
@@ -32,6 +34,16 @@ SHAPES = {
     "gym/Ant-v2": (111, 8),
 }
 WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
+
+
+def _make(name: str, **overrides: Any) -> Env:
+    """Make a task, on the MuJoCo 2.1.0 engine where the installed MuJoCo cannot step it."""
+    if name in NEEDS_ENGINE and gym._MUJOCO >= 4_000_000:
+        engines = pytest.importorskip("mjnax_engines")
+        if "2.1.0" not in engines.versions():
+            pytest.skip("MuJoCo 2.1.0 is not shipped for this platform")
+        overrides["engine"] = "2.1.0"
+    return mjnax.env.make(name, **overrides)
 
 
 def _tensors(mj_model) -> np.ndarray:
@@ -58,7 +70,7 @@ def test_compiled_model_matches_mujoco_210(name):
 @pytest.mark.parametrize("name", NAMES)
 def test_step_matches_mujoco_210(name):
     with jax.enable_x64(True):
-        env = mjnax.env.make(name, backend=physics.Mujoco)
+        env = _make(name, backend=physics.Mujoco)
         step = jax.jit(
             lambda data, act: env.physics.step(data, env.task.ctrl(act), env.task.frame_skip)
         )
@@ -73,7 +85,7 @@ def test_step_matches_mujoco_210(name):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_spec_matches_gym(name):
-    env = mjnax.env.make(name)
+    env = _make(name)
     obs, act = cast(Box, env.spec.obs), cast(Box, env.spec.act)
     assert (obs.shape[0], act.shape[0]) == SHAPES[name]
     np.testing.assert_array_equal(act.low, -1.0)
@@ -89,7 +101,7 @@ def test_contact_margins_combine_by_maximum():
 
 def _data(name, qpos_updates):
     """Data of a task at its reference pose with some positions replaced."""
-    env = mjnax.env.make(name, backend=physics.Mujoco)
+    env = _make(name, backend=physics.Mujoco)
     qpos = jnp.asarray(env.physics.mj_model.qpos0)
     for index, value in qpos_updates.items():
         qpos = qpos.at[index].set(value)
@@ -141,7 +153,7 @@ def test_ant_reports_zero_external_forces():
 )
 def test_reset_distribution_matches_gym(name, scale, normal):
     count = 4000
-    env = mjnax.env.make(name, backend=physics.Mujoco)
+    env = _make(name, backend=physics.Mujoco)
     keys = jax.random.split(jax.random.key(0), count)
     data = jax.jit(jax.vmap(lambda key: env.task.reset(key, env.physics)))(keys)
     offset = np.asarray(data.qpos) - env.physics.mj_model.qpos0
@@ -176,13 +188,23 @@ def test_mujoco_only_tasks_reject_mjx_backends(name, backend):
 
 def test_mujoco_only_tasks_run_on_mujoco():
     for name in sorted(MUJOCO_ONLY):
-        env = mjnax.env.make(name)
+        env = _make(name)
         assert isinstance(env.physics, physics.Mujoco)
         key = jax.random.key(0)
         transition, _ = jax.jit(env.step)(
             key, jnp.zeros(cast(Box, env.spec.act).shape), env.init(key)
         )
         assert np.isfinite(np.asarray(transition.nobs)).all()
+
+
+def test_rk4_free_joints_need_mujoco_210_from_mujoco_4(monkeypatch):
+    monkeypatch.setattr(gym, "_MUJOCO", 4_000_000)
+    with pytest.raises(ValueError, match='engine="2.1.0"'):
+        mjnax.env.make("gym/Ant-v2")
+    for name in sorted(set(NAMES) - NEEDS_ENGINE):
+        mjnax.env.make(name)
+    monkeypatch.setattr(gym, "_MUJOCO", 3_017_000)
+    mjnax.env.make("gym/Ant-v2")
 
 
 def test_load_rejects_unequal_margins(tmp_path, monkeypatch):
