@@ -156,7 +156,7 @@ class Random:
         act, rows = np.zeros(space.shape), []
         for _ in range(steps):
             act = np.clip(0.9 * act + 0.3 * rng.uniform(lo, hi), lo, hi)
-            _, state = step(key, jnp.asarray(act), state)
+            _, state, *_ = step(key, state, jnp.asarray(act))
             data = state.data
             rows.append(
                 [np.asarray(x) for x in (data.qpos, data.qvel, data.mocap_pos, data.mocap_quat)]

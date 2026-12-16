@@ -56,10 +56,10 @@ def _assert_same_rollout(name: str, impl: str, backend: Any) -> None:
     their_step, our_step = jax.jit(reference.step), jax.jit(env.step)
     for act in acts:
         theirs = their_step(theirs, act)
-        out, ours = our_step(key, act, ours)
-        np.testing.assert_array_equal(out.nobs, theirs.obs)
-        np.testing.assert_array_equal(out.rew, theirs.reward)
-        assert bool(out.term) == bool(theirs.done)
+        obs, ours, rew, term, _ = our_step(key, ours, act)
+        np.testing.assert_array_equal(obs, theirs.obs)
+        np.testing.assert_array_equal(rew, theirs.reward)
+        assert bool(term) == bool(theirs.done)
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -101,9 +101,9 @@ def test_tasks_run_on_c_mujoco_and_vectorize():
     env = mjnax.env.make("playground/FingerTurnEasy", backend=physics.Mujoco)
     keys = jax.random.split(jax.random.key(0), 3)
     states = jax.vmap(env.init)(keys)
-    out, _ = jax.jit(jax.vmap(env.step))(keys, jnp.zeros((3, 2)), states)
-    assert out.nobs.shape == (3, *cast(mjnax.env.Box, env.spec.obs).shape)
-    assert np.isfinite(np.asarray(out.nobs)).all()
+    obs, *_ = jax.jit(jax.vmap(env.step))(keys, states, jnp.zeros((3, 2)))
+    assert obs.shape == (3, *cast(mjnax.env.Box, env.spec.obs).shape)
+    assert np.isfinite(np.asarray(obs)).all()
 
 
 def test_registry_lists_every_playground_task():

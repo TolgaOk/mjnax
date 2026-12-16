@@ -68,12 +68,10 @@ def test_trajectory_matches_gymnasium_on_mujoco(name):
         key = jax.random.key(0)
         for t, act in enumerate(actions):
             ref_obs, ref_rew, ref_term, _, _ = ref.step(act)
-            transition, state = step(key, jnp.asarray(act), state)
-            np.testing.assert_allclose(
-                transition.nobs, ref_obs, rtol=1e-9, atol=1e-9, err_msg=f"step {t}"
-            )
-            np.testing.assert_allclose(transition.rew, float(ref_rew), rtol=1e-9, atol=1e-9)
-            assert bool(transition.term) == ref_term, f"step {t}"
+            obs, state, rew, term, _ = step(key, state, jnp.asarray(act))
+            np.testing.assert_allclose(obs, ref_obs, rtol=1e-9, atol=1e-9, err_msg=f"step {t}")
+            np.testing.assert_allclose(rew, float(ref_rew), rtol=1e-9, atol=1e-9)
+            assert bool(term) == ref_term, f"step {t}"
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -108,9 +106,9 @@ def test_task_runs_on_mjx_backends(name, backend):
     keys = jax.random.split(jax.random.key(0), 4)
     state = jax.vmap(env.init)(keys)
     act = jnp.zeros((4, *cast(Box, env.spec.act).shape))
-    transition, state = jax.jit(jax.vmap(env.step))(keys, act, state)
-    assert transition.nobs.shape == (4, *cast(Box, env.spec.obs).shape)
-    assert np.isfinite(np.asarray(transition.nobs)).all()
+    obs, *_ = jax.jit(jax.vmap(env.step))(keys, state, act)
+    assert obs.shape == (4, *cast(Box, env.spec.obs).shape)
+    assert np.isfinite(np.asarray(obs)).all()
 
 
 def test_pgs_models_reject_mjx_backends():

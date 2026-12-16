@@ -27,7 +27,6 @@ import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
-from chex import dataclass
 from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _specs as specs
@@ -56,6 +55,24 @@ DERIVED = (
     "sensordata",
 )
 STATE = ("qpos", "qvel", "act", "ctrl", "time", "mocap_pos", "mocap_quat")
+#: Fields of C MuJoCo's integration state (``mjSTATE_INTEGRATION``): everything a step
+#: reads; the other buffers of ``mjData`` are recomputed by the step.
+INTEGRATION = (
+    "time",
+    "qpos",
+    "qvel",
+    "act",
+    "history",
+    "mocap_pos",
+    "mocap_quat",
+    "userdata",
+    "plugin_state",
+    "qacc_warmstart",
+    "ctrl",
+    "qfrc_applied",
+    "xfrc_applied",
+    "eq_active",
+)
 #: Rotation matrices of ``DERIVED`` that C MuJoCo stores flat.
 MATRICES = ("xmat", "geom_xmat", "site_xmat")
 #: Model fields that tasks read from the installed MuJoCo's compile, required to be
@@ -76,12 +93,14 @@ ENGINE_CONSTANTS = (
 )
 
 
-@dataclass
+@dataclasses.dataclass(frozen=True, eq=False)
 class Data[N]:
     """Physics quantities of one world.
 
     Rotation matrices have shape ``(..., 3, 3)``. Other fields follow C MuJoCo's
-    ``mjData`` names and shapes.
+    ``mjData`` names and shapes. As a pytree, a field that is the same array as the
+    field of that name in ``native`` is not a separate leaf: it is read back from
+    ``native``, so transformations see each buffer once.
 
     Type parameters:
         N: Backend payload needed to continue the simulation.
@@ -160,6 +179,50 @@ def spec_of(mj_model: structs.MjModel) -> specs.MjSpec:
     return _SPECS[mj_model].copy()
 
 
+def _data_flatten(data: Data[Any]) -> tuple[list[tuple[Any, Any]], tuple[int, ...]]:
+    """Children of ``data`` without the fields it shares with ``native``.
+
+    The auxiliary data records where each field lives: 0 for its own leaf, 1 for the
+    field of the same name in ``native``, 2 for that field in ``native._impl``.
+    """
+    native = data.native
+    public = getattr(native, "__dataclass_fields__", {})
+    impl = getattr(native, "_impl", None)
+    private = getattr(impl, "__dataclass_fields__", {})
+    children, places = [], []
+    for name in STATE + DERIVED:
+        value = getattr(data, name)
+        if name in public and getattr(native, name) is value:
+            places.append(1)
+        elif name in private and getattr(impl, name) is value:
+            places.append(2)
+        else:
+            places.append(0)
+            children.append((jax.tree_util.GetAttrKey(name), value))
+    children.append((jax.tree_util.GetAttrKey("native"), native))
+    return children, tuple(places)
+
+
+def _data_unflatten(places: tuple[int, ...], children: Any) -> Data[Any]:
+    """Rebuild :class:`Data`, reading shared fields from ``native``."""
+    *own, native = children
+    values = iter(own)
+    impl = getattr(native, "_impl", None)
+    fields = {
+        name: next(values) if place == 0 else getattr(native if place == 1 else impl, name)
+        for name, place in zip(STATE + DERIVED, places, strict=True)
+    }
+    return Data(**fields, native=native)
+
+
+jax.tree_util.register_pytree_with_keys(
+    Data,
+    _data_flatten,
+    _data_unflatten,
+    lambda data: (lambda c, a: ([v for _, v in c], a))(*_data_flatten(data)),
+)
+
+
 def load(path: str | Path) -> structs.MjModel:
     """Load an MJCF file into a host MuJoCo model."""
     return compile_model(specs.MjSpec.from_file(str(path)))
@@ -199,6 +262,24 @@ def _state(
     """The given state fields by name."""
     state = {"time": time, "mocap_pos": mocap_pos, "mocap_quat": mocap_quat}
     return {name: value for name, value in state.items() if value is not None}
+
+
+def _mjx_where(done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
+    """Select the integration state and the view fields of ``fresh`` if ``done``.
+
+    The other buffers keep the values of ``data``; the next step recomputes them before
+    reading them, so stepping continues exactly as from ``fresh``.
+    """
+    native, new = data.native, fresh.native
+    public = native.__dataclass_fields__
+    names = dict.fromkeys(INTEGRATION + STATE + DERIVED)
+    outer = {n: jnp.where(done, getattr(new, n), getattr(native, n)) for n in names if n in public}
+    inner = {
+        n: jnp.where(done, getattr(new._impl, n), getattr(native._impl, n))
+        for n in names
+        if n not in public
+    }
+    return _mjx_view(native.replace(**outer, _impl=native._impl.replace(**inner)))
 
 
 def _mjx_view(native: mjx.Data) -> Data[mjx.Data]:
@@ -274,8 +355,12 @@ class Mjx:
         return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
 
     def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
-        """Take ``fresh`` if the scalar ``done`` is true, else ``data``."""
-        return _mjx_view(data.native.where(done, fresh.native))
+        """Take ``fresh`` if the scalar ``done`` is true, else ``data``.
+
+        Selects the integration state and the view fields; scratch buffers that the next
+        step recomputes are not copied.
+        """
+        return _mjx_where(done, fresh, data)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -361,8 +446,12 @@ class MjxWarp:
         return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
 
     def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
-        """Take ``fresh`` if the scalar ``done`` is true, else ``data``, keeping shared buffers."""
-        return _mjx_view(data.native.where(done, fresh.native))
+        """Take ``fresh`` if the scalar ``done`` is true, else ``data``, keeping shared buffers.
+
+        Selects the integration state and the view fields; scratch buffers that the next
+        step recomputes are not copied.
+        """
+        return _mjx_where(done, fresh, data)
 
 
 def _device_to_bits(value: chex.Array, dtype: np.dtype) -> jax.Array:

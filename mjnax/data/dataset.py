@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class Transitions[O]:
-    """Transitions with a leading axis of size N; field names follow ``Env.Step``.
+    """Transitions with a leading axis of size N.
 
     Attributes:
         obs: Observation before the step.

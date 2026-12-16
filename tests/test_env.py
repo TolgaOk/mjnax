@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -270,7 +271,7 @@ def test_env_where_selects_reset_state():
     env = make_env()
     keys = jax.random.split(jax.random.key(0), 2)
     reset_state = jax.vmap(env.init)(keys)
-    _, state = jax.vmap(env.step)(keys, jnp.ones((2, 1)), reset_state)
+    _, state, *_ = jax.vmap(env.step)(keys, reset_state, jnp.ones((2, 1)))
     merged = jax.vmap(env.where)(jnp.array([True, False]), reset_state, state)
     np.testing.assert_allclose(
         env.obs(jax.tree.map(lambda x: x[0], merged)),
@@ -310,19 +311,19 @@ def test_env_step_returns_transition_matching_spec(backend):
     env = make_env(backend)
     key = jax.random.key(0)
     obs, state = env.reset(key, env.init(key))
-    step, state = jax.jit(env.step)(key, jnp.ones(1), state)
+    nobs, state, rew, term, trun = jax.jit(env.step)(key, state, jnp.ones(1))
     check_space(obs, env.spec.obs)
-    check_space(step.nobs, env.spec.obs)
-    assert step.rew.shape == () and step.term.dtype == jnp.bool_
-    assert not bool(step.trun)
-    np.testing.assert_allclose(env.obs(state), step.nobs)
+    check_space(nobs, env.spec.obs)
+    assert rew.shape == () and term.dtype == jnp.bool_
+    assert not bool(trun)
+    np.testing.assert_allclose(env.obs(state), nobs)
 
 
 def test_env_step_rejects_wrong_action_shape():
     env = make_env()
     state = env.init(jax.random.key(0))
     with pytest.raises(AssertionError):
-        env.step(jax.random.key(1), jnp.ones(2), state)
+        env.step(jax.random.key(1), state, jnp.ones(2))
 
 
 def test_env_reset_depends_on_key():
@@ -339,9 +340,9 @@ def test_env_vectorizes_over_worlds(backend):
     env = make_env(backend)
     keys = jax.random.split(jax.random.key(0), 4)
     state = jax.vmap(env.init)(keys)
-    step, state = jax.jit(jax.vmap(env.step))(keys, jnp.zeros((4, 1)), state)
-    assert step.nobs.shape == (4, 2)
-    assert step.rew.shape == (4,)
+    obs, state, rew, _, _ = jax.jit(jax.vmap(env.step))(keys, state, jnp.zeros((4, 1)))
+    assert obs.shape == (4, 2)
+    assert rew.shape == (4,)
 
 
 def test_env_accepts_pytree_spaces():
@@ -355,11 +356,11 @@ def test_env_accepts_pytree_spaces():
     )
     env = Env(spec=spec, physics=physics.Mjx(mj_model), task=NamedTask())
     key = jax.random.key(0)
-    step, _ = jax.jit(env.step)(key, {"torque": jnp.ones(1)}, env.init(key))
-    check_space(step.nobs, spec.obs)
+    obs, *_ = jax.jit(env.step)(key, env.init(key), {"torque": jnp.ones(1)})
+    check_space(obs, spec.obs)
     unnamed: Any = jnp.ones(1)
     with pytest.raises(AssertionError):
-        env.step(key, unnamed, env.init(key))
+        env.step(key, env.init(key), unnamed)
 
 
 def test_box_rejects_bounds_that_do_not_broadcast():
@@ -402,3 +403,51 @@ def test_recipe_model_compiles_from_its_spec(name):
 def test_spec_of_needs_a_model_compiled_by_mjnax():
     with pytest.raises(ValueError, match="not compiled by mjnax"):
         physics.spec_of(structs.MjModel.from_xml_string("<mujoco/>"))
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+def test_mjx_view_fields_are_not_separate_leaves(backend):
+    phys = backend(physics.load(ASSET))
+    data = phys.init(jnp.zeros(1), jnp.zeros(1))
+    assert len(jax.tree.leaves(data)) == len(jax.tree.leaves(data.native))
+    stepped = jax.jit(lambda d: phys.step(d, jnp.ones(1), 2))(data)
+    assert stepped.qpos is stepped.native.qpos
+    np.testing.assert_array_equal(jax.tree.map(lambda x: x, stepped).xpos, stepped.xpos)
+
+
+def test_mujoco_view_fields_stay_leaves():
+    phys = physics.Mujoco(physics.load(ASSET))
+    data = phys.init(jnp.zeros(1), jnp.zeros(1))
+    assert len(jax.tree.leaves(data)) == len(physics.STATE + physics.DERIVED) + 1
+
+
+def test_field_replaced_alone_stays_a_leaf():
+    phys = physics.Mjx(physics.load(ASSET))
+    data = phys.init(jnp.zeros(1), jnp.zeros(1))
+    moved = dataclasses.replace(data, qpos=jnp.ones(1))
+    assert len(jax.tree.leaves(moved)) == len(jax.tree.leaves(data)) + 1
+    np.testing.assert_array_equal(jax.tree.map(lambda x: x, moved).qpos, jnp.ones(1))
+    np.testing.assert_array_equal(jax.tree.map(lambda x: x, moved).native.qpos, jnp.zeros(1))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_donated_steps_match_undonated_steps(backend):
+    env = make_env(backend)
+    keys = jax.random.split(jax.random.key(0), 3)
+    step = jax.vmap(lambda k, s: env.step(k, s, jnp.ones(1))[1])
+    plain, donated = jax.jit(step), jax.jit(step, donate_argnums=1)
+    a = b = jax.vmap(env.init)(keys)
+    b = jax.tree.map(jnp.copy, b)
+    for _ in range(3):
+        a, b = plain(keys, a), donated(keys, b)
+    np.testing.assert_array_equal(a.data.qpos, b.data.qpos)
+    np.testing.assert_array_equal(a.data.xpos, b.data.xpos)
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+def test_flattening_mjx_data_reads_no_deprecated_fields(backend):
+    data = backend(physics.load(ASSET)).init(jnp.zeros(1), jnp.zeros(1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        leaves, treedef = jax.tree.flatten(data)
+        jax.tree.unflatten(treedef, leaves)
