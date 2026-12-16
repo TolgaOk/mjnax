@@ -23,6 +23,9 @@ engines = [
 warp = [
     "warp-lang==1.19.0",
 ]
+mjweb = [
+    "mjweb==0.1.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]
@@ -82,3 +85,9 @@ scripts = [
 
 [tool.uv]
 default-groups = ["dev", "reference"]
+
+[tool.uv.workspace]
+members = ["mjweb"]
+
+[tool.uv.sources]
+mjweb = { workspace = true }
