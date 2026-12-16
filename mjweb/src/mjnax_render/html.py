@@ -8,6 +8,7 @@ import gzip
 import html
 import json
 import re
+import webbrowser
 from importlib import resources
 from pathlib import Path
 from typing import Literal
@@ -132,6 +133,7 @@ class Html:
         look: JSON file of the look to start from, as saved from a page.
         texture_size: Largest side of a texture, in pixels; larger ones are scaled down.
         quality: WebP quality of textures that are smaller when lossy.
+        open: Whether to open each page in the default browser once it is written.
     """
 
     bundles: tyro.conf.Positional[tuple[Path, ...]]
@@ -140,6 +142,7 @@ class Html:
     look: Path | None = None
     texture_size: int = 2048
     quality: int = 90
+    open: bool = False
 
     def run(self) -> list[Path]:
         """Write the pages and return their paths."""
@@ -153,5 +156,7 @@ class Html:
             if scene.skipped:
                 print(f"{scene.name}: can't draw {', '.join(scene.skipped)}")
             print(f"{target} ({target.stat().st_size / 1e6:.1f} MB)")
+            if self.open:
+                webbrowser.open(target.resolve().as_uri())
             paths.append(target)
         return paths

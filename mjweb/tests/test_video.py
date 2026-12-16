@@ -91,12 +91,15 @@ def test_video_draws_the_label_unless_the_look_hides_it(chrome, bundle_path, tmp
 
 @needs_ffmpeg
 @needs_gifsicle
-def test_video_writes_a_file_per_bundle(chrome, bundle_path, tmp_path):
+def test_video_writes_a_file_per_bundle(chrome, bundle_path, tmp_path, monkeypatch):
     other = write_bundle(tmp_path / "other", label=None)
     gifs = Video((bundle_path, other), out=tmp_path / "gifs", width=64, height=48, fps=20)
     paths = gifs.render(chrome)
     assert [path.name for path in paths] == ["clip.gif", "other.gif"]
     assert _decode(paths[0], 64, 48).shape[1:] == (48, 64, 3)
-    mp4s = Video((bundle_path,), out=tmp_path, encoder=Mp4(), width=64, height=48, fps=20)
+    opened = []
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    mp4s = Video((bundle_path,), tmp_path, Mp4(), width=64, height=48, fps=20, open=True)
     (mp4,) = mp4s.render(chrome)
+    assert opened == [mp4.resolve().as_uri()]
     assert _decode(mp4, 64, 48).shape == (11, 48, 64, 3)

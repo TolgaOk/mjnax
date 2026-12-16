@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import tempfile
 import time
+import webbrowser
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -105,6 +106,7 @@ class Video:
         scale: Frames are drawn this many times larger, then shrunk, to smooth edges.
         browser: The browser that draws the frames.
         texture_size: Largest side of a texture, in pixels.
+        open: Whether to open each video in the default browser once it is written.
     """
 
     bundles: tyro.conf.Positional[tuple[Path, ...]]
@@ -117,6 +119,7 @@ class Video:
     scale: int = 2
     browser: Browser = Browser()
     texture_size: int = 1024
+    open: bool = False
 
     def run(self) -> list[Path]:
         """Write the videos with a browser of their own and return their paths."""
@@ -138,5 +141,7 @@ class Video:
                     write(frame)
             seconds = time.perf_counter() - start
             print(f"{target} ({target.stat().st_size / 1e6:.2f} MB, {seconds:.1f} s)")
+            if self.open:
+                webbrowser.open(target.resolve().as_uri())
             paths.append(target)
         return paths

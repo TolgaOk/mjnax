@@ -20,7 +20,8 @@ mjweb html dev/clips/* --out pages
 writes one `pages/<bundle>.html` per bundle: a single file that works offline and plays the
 motion in three.js, with a panel of visual properties (light, shadows, ambient occlusion,
 surfaces, haze, camera, playback). Its buttons save the current frame as PNG and the panel as
-`look.json`; `--look look.json` starts every page from that look. See `mjweb html --help`.
+`look.json`; `--look look.json` starts every page from that look, and `--open` opens each
+page in the default browser once it is written. See `mjweb html --help`.
 
 The motion is sampled at `--fps` (60): positions move between recorded states at constant
 generalized velocity, so free and ball joints turn along the shortest rotation. Pages draw the
@@ -45,7 +46,7 @@ mjweb mp4 dev/clips/* --out mp4s     # 640 x 640 at 60 fps
 
 render each bundle's page without its controls in headless Chrome, frame by frame, and encode
 the frames with ffmpeg (and gifsicle for GIFs). Videos look like the pages and take the same
-`--look`. Frames are drawn `--scale` (2) times larger and shrunk; the label is 15 px at 320 px.
+`--look` and `--open`. Frames are drawn `--scale` (2) times larger and shrunk; the label is 15 px at 320 px.
 Browsers play GIFs at most at 50 frames per second.
 
 GIFs have one palette for the whole clip, and a pixel keeps its colour unless a channel

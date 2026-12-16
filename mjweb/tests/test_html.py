@@ -76,6 +76,15 @@ def test_html_writes_a_page_per_bundle(tmp_path, bundle_path):
     assert "<title>other</title>" in text
 
 
+def test_html_opens_pages_when_asked(tmp_path, bundle_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    Html(bundles=(bundle_path,), out=tmp_path / "quiet").run()
+    assert opened == []
+    (path,) = Html(bundles=(bundle_path,), out=tmp_path / "shown", open=True).run()
+    assert opened == [path.resolve().as_uri()]
+
+
 def test_command_writes_pages(tmp_path, bundle_path, monkeypatch):
     out = tmp_path / "pages"
     monkeypatch.setattr(sys, "argv", ["mjweb", "html", str(bundle_path), "--out", str(out)])
