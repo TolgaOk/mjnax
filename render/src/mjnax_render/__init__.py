@@ -1,4 +1,4 @@
-"""Render clip bundles of MuJoCo scenes and motion to videos.
+"""Render clip bundles of MuJoCo scenes and motion as web pages.
 
 A bundle is a directory written by a producer, such as ``scripts/clips.py``:
 
@@ -8,11 +8,13 @@ A bundle is a directory written by a producer, such as ``scripts/clips.py``:
 - ``meta.json``: ``version`` (1), ``camera`` (the camera's name), and optionally
   ``label`` (text to show with the clip), along with the producer's own fields.
 
-Rendering samples the motion at the video's frame times and poses the model at each.
+``mjnax-render html`` writes each bundle as a self-contained web page that plays its motion in
+three.js, with a panel of visual properties.
 """
 
 from mjnax_render.bundle import Bundle
+from mjnax_render.html import Html, Look, page
 from mjnax_render.motion import Frames
 from mjnax_render.scene import Item, Mesh, Scene
 
-__all__ = ["Bundle", "Frames", "Item", "Mesh", "Scene"]
+__all__ = ["Bundle", "Frames", "Html", "Item", "Look", "Mesh", "Scene", "page"]
