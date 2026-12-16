@@ -10,6 +10,8 @@
   "devDependencies": {
     "d3-selection": "3.0.1",
     "esbuild": "0.28.2",
+    "gifenc": "1.0.3",
+    "mediabunny": "1.66.8",
     "three": "0.187.0"
   }
 }

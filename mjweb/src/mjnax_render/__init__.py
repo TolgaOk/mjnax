@@ -9,31 +9,12 @@ A bundle is a directory written by a producer, such as ``scripts/clips.py``:
   ``label`` (text to show with the clip), along with the producer's own fields.
 
 ``mjweb html`` writes each bundle as a self-contained web page that plays its motion in
-three.js, with a panel of visual properties; ``mjweb gif`` and ``mjweb mp4``
-render videos drawn by the same pages, without their controls, in headless Chrome.
+three.js, with a panel of visual properties; pages save PNGs, GIFs and MP4s themselves.
 """
 
 from mjnax_render.bundle import Bundle
-from mjnax_render.encode import Encoder, Gif, Mp4
 from mjnax_render.html import Html, Look, page
 from mjnax_render.motion import Frames
 from mjnax_render.scene import Item, Mesh, Scene, Tendon
-from mjnax_render.video import Browser, Video, frames
 
-__all__ = [
-    "Browser",
-    "Bundle",
-    "Encoder",
-    "Frames",
-    "Gif",
-    "Html",
-    "Item",
-    "Look",
-    "Mesh",
-    "Mp4",
-    "Scene",
-    "Tendon",
-    "Video",
-    "frames",
-    "page",
-]
+__all__ = ["Bundle", "Frames", "Html", "Item", "Look", "Mesh", "Scene", "Tendon", "page"]

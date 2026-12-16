@@ -1,7 +1,7 @@
 # mjweb
 
-Render clip bundles of MuJoCo scenes and motion as web pages, GIFs and MP4s, with the
-`mjweb` command of the Python package `mjnax-render` (`import mjnax_render`).
+Render clip bundles of MuJoCo scenes and motion as web pages, which save GIFs and MP4s, with
+the `mjweb` command of the Python package `mjnax-render` (`import mjnax_render`).
 
 A bundle is a directory written by a producer, such as `scripts/clips.py` of mjnax:
 
@@ -19,8 +19,8 @@ mjweb html dev/clips/* --out pages
 
 writes one `pages/<bundle>.html` per bundle: a single file that works offline and plays the
 motion in three.js, with a panel of visual properties (light, shadows, ambient occlusion,
-surfaces, haze, camera, playback). Its buttons save the current frame as PNG and the panel as
-`look.json`; `--look look.json` starts every page from that look, and `--open` opens each
+surfaces, haze, camera, playback) and buttons that save PNGs, GIFs and MP4s. `--look
+look.json` starts every page from a look saved by the Look button, and `--open` opens each
 page in the default browser once it is written. See `mjweb html --help`.
 
 The motion is sampled at `--fps` (60): positions move between recorded states at constant
@@ -37,24 +37,22 @@ Meshes are quantized to 16 bits within their bounds and textures become WebP (lo
 unless lossy is smaller, at most `--texture-size` pixels a side), so a Menagerie robot makes a
 page of 1–4 MB.
 
-## Videos
+## Saving
 
-```sh
-mjweb gif dev/clips/* --out gifs     # 320 x 320 at 50 fps
-mjweb mp4 dev/clips/* --out mp4s     # 640 x 640 at 60 fps
-```
+The page saves what it shows, with the current look and label; no other tool is needed:
 
-render each bundle's page without its controls in headless Chrome, frame by frame, and encode
-the frames with ffmpeg (and gifsicle for GIFs). Videos look like the pages and take the same
-`--look` and `--open`. Frames are drawn `--scale` (2) times larger and shrunk; the label is 15 px at 320 px.
-Browsers play GIFs at most at 50 frames per second.
+| Button | File |
+|---|---|
+| PNG | the current frame, at the size on screen |
+| GIF | the clip at 50 fps, `Video size` pixels square, looping |
+| MP4 | the clip at 60 fps (H.264), `Video size` pixels square |
+| Look | the panel as `look.json`, for `--look` |
 
-GIFs have one palette for the whole clip, and a pixel keeps its colour unless a channel
-changes by more than `--encoder.hold` (3). The ambient occlusion's noise is seeded, so the same
-bundle and look give the same frames.
-
-Needs Google Chrome (or `--browser.channel None` after `playwright install chromium`),
-`ffmpeg`, and `gifsicle` for GIFs. A 5 s clip takes about 5–9 s on an Apple M5.
+Frames are drawn at exact times, between the stored ones if need be, twice as large and shrunk;
+the label is 15 px at 320 px. GIFs have one palette for the whole clip, and a pixel keeps its
+colour unless a channel changes by more than 3, so that only changes take space. MP4s use the
+browser's H.264 encoder (WebCodecs: Chrome, Edge, Safari 16.4+, Firefox 130+). The ambient
+occlusion's noise is seeded, so the same page and look give the same frames.
 
 ## The viewer
 
@@ -68,4 +66,4 @@ npm run check -- ../pages/*.html --steps steps.js      # screenshots in shots/, 
 ```
 
 The panel and its styles come from the research-figures controls (`panel`, `scrubber`,
-`ui.css`).
+`ui.css`); GIFs are encoded with gifenc and MP4s written with mediabunny.

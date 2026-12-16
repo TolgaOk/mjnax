@@ -44,6 +44,7 @@ class Look:
         camera: Watch through the clip's camera, or orbit freely around the focus.
         zoom: Magnification of the camera's view.
         speed: Playback speed.
+        video_size: Side of the GIFs and MP4s that the page saves, in pixels.
     """
 
     sun: float = 2.6
@@ -66,6 +67,7 @@ class Look:
     camera: Literal["bundle", "orbit"] = "bundle"
     zoom: float = 1.0
     speed: float = 1.0
+    video_size: int = 320
 
     @classmethod
     def read(cls, path: str | Path) -> Look:
@@ -81,13 +83,7 @@ class Look:
         return cls(**values)
 
 
-def page(
-    scene: Scene,
-    look: Look = Look(),
-    texture_size: int = 2048,
-    quality: int = 90,
-    controls: bool = True,
-) -> str:
+def page(scene: Scene, look: Look = Look(), texture_size: int = 2048, quality: int = 90) -> str:
     """A self-contained web page that plays a scene.
 
     Args:
@@ -95,8 +91,6 @@ def page(
         look: How the page draws it at first.
         texture_size: Largest side of a texture, in pixels.
         quality: WebP quality of lossy textures.
-        controls: Whether the page has playback and a panel; without them it shows the look
-            as it is, still, for capture.
     """
     description, data = scene.pack(texture_size=texture_size, quality=quality)
     web = resources.files("mjnax_render") / "web"
@@ -107,8 +101,6 @@ def page(
         "LOOK": _inline(json.dumps(dataclasses.asdict(look))),
         "DATA": base64.b64encode(gzip.compress(data, compresslevel=6, mtime=0)).decode(),
         "SCRIPT": _inline(web.joinpath("viewer.js").read_text()),
-        "PLAYBACK": '<div id="playback"></div>' if controls else "",
-        "PANEL": '<aside id="panel"></aside>' if controls else "",
     }
     template = web.joinpath("viewer.html").read_text()
     return re.sub(r"@@([A-Z]+)@@", lambda match: parts[match.group(1)], template)
@@ -123,8 +115,8 @@ def _inline(text: str) -> str:
 class Html:
     """Write each bundle as a web page that plays its motion, with a panel of visual properties.
 
-    Pages are single files that work offline. A page's Look button saves its panel as JSON,
-    which ``--look`` takes to start every page from.
+    Pages are single files that work offline. Their buttons save the current frame as PNG, the
+    clip as GIF or MP4, and the panel as JSON, which ``--look`` takes to start every page from.
 
     Attributes:
         bundles: Bundle directories.

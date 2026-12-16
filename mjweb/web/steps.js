@@ -21,3 +21,8 @@ play.click();
 if (+moved === frame) throw new Error('playing did not move the frame');
 document.querySelector('input[name=ground]').click();
 viewer.show(frame);
+for (const [format, type] of [['gif', 'image/gif'], ['mp4', 'video/mp4']]) {
+  const file = await viewer.record(format, 160);
+  if (file.type !== type || file.size < 1000) throw new Error(`${format}: got ${file.type}, ${file.size} bytes`);
+}
+if (document.querySelector('canvas').width < 400) throw new Error('recording left the stage at the video size');

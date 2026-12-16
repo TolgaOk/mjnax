@@ -32,12 +32,6 @@ def test_page_needs_nothing_else(scene):
     assert "<title>Test/clip</title>" in text
 
 
-def test_page_without_controls_has_only_the_stage(scene):
-    assert 'id="panel"' in page(scene) and 'id="playback"' in page(scene)
-    bare = page(scene, controls=False)
-    assert 'id="panel"' not in bare and 'id="playback"' not in bare and 'id="stage"' in bare
-
-
 def test_page_holds_the_scene_look_and_data(scene):
     look = Look(sun=1.5, camera="orbit")
     text = page(scene, look)

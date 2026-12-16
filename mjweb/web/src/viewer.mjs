@@ -1,10 +1,13 @@
 /**
  * The page that mjweb html writes: a bundle's scene in three.js, its motion, and a panel of
  * visual properties. The page holds three JSON or base64 blocks: #scene (what to draw), #look
- * (where the panel starts) and #data (gzip of the arrays #scene refers to). Pages without #panel
- * and #playback draw with the look as it is, for capture: window.viewer.capture() fixes the size
- * of frames and window.viewer.frame(i) returns one as base64 RGBA.
+ * (where the panel starts) and #data (gzip of the arrays #scene refers to). The page saves
+ * PNGs, GIFs and MP4s itself: frames are drawn at exact times, between the stored ones if need
+ * be, and encoded in the browser (palette.mjs and gifenc for GIFs; WebCodecs H.264 and
+ * mediabunny for MP4s).
  */
+import { GIFEncoder } from 'gifenc';
+import { BufferTarget, CanvasSource, canEncodeVideo, Mp4OutputFormat, Output, QUALITY_HIGH } from 'mediabunny';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -12,11 +15,12 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { panel, scrubber } from './controls.mjs';
+import { indexer, palette } from './palette.mjs';
 import './ui.css';
 import './viewer.css';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
-const FAR = 1000, SKY = 1500;
+const FAR = 1000, SKY = 1500, HOLD = 3;
 const TONES = { neutral: THREE.NeutralToneMapping, aces: THREE.ACESFilmicToneMapping, agx: THREE.AgXToneMapping, none: THREE.NoToneMapping };
 const ARRAYS = { float32: Float32Array, uint16: Uint16Array, uint32: Uint32Array, int16: Int16Array };
 
@@ -201,14 +205,28 @@ composer.addPass(new OutputPass());
 const cameraPath = read(info.camera), focusPath = read(info.focus), motion = read(info.motion), paths = read(info.paths);
 const widths = info.tendons.flatMap(tendon => Array(tendon.count).fill(tendon.width));
 const ends = [new THREE.Vector3(), new THREE.Vector3()], along = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+const turns = [new THREE.Quaternion(), new THREE.Quaternion()];
 const focus = new THREE.Vector3().fromArray(focusPath, 0);
-let state = { ...look }, dirty = true, fixed = false, player = null;
+let state = { ...look }, dirty = true, fixed = false, player = null, busy = false;
 
-/** Stretch tendon segments between the ends of their path at a frame; unused ones hide. */
-function stretch(frame) {
+/** Put an object at the pose `offset` in `array`, blended by `a` toward the pose `stride` later. */
+function blend(object, array, offset, stride, a) {
+  place(object, array, offset);
+  if (a === 0) return;
+  const next = offset + stride;
+  object.position.lerp(ends[0].set(array[next], array[next + 1], array[next + 2]), a);
+  turns[0].copy(object.quaternion);
+  turns[1].set(array[next + 4], array[next + 5], array[next + 6], array[next + 3]);
+  object.quaternion.slerpQuaternions(turns[0], turns[1], a);
+}
+
+/** Stretch tendon segments between the ends of their paths, blended by `a` toward the next frame; unused ones hide. */
+function stretch(frame, a) {
+  const count = segments.length;
   segments.forEach((segment, k) => {
-    ends[0].fromArray(paths, (frame * segments.length + k) * 6);
-    ends[1].fromArray(paths, (frame * segments.length + k) * 6 + 3);
+    const here = (frame * count + k) * 6, next = here + count * 6 * (a > 0 ? 1 : 0);
+    ends[0].fromArray(paths, here).lerp(along.fromArray(paths, next), a);
+    ends[1].fromArray(paths, here + 3).lerp(along.fromArray(paths, next + 3), a);
     along.subVectors(ends[1], ends[0]);
     const length = along.length();
     segment.visible = length > 1e-9;
@@ -219,14 +237,22 @@ function stretch(frame) {
   });
 }
 
-function show(frame) {
-  for (let k = 0; k < moving.length; k++) place(bodies[moving[k]], motion, (frame * moving.length + k) * 7);
-  stretch(frame);
+/** Pose the scene at a time in seconds, between the stored frames around it. */
+function at(time) {
+  const x = THREE.MathUtils.clamp(time * info.fps, 0, info.frames - 1);
+  const frame = Math.min(Math.floor(x), Math.max(info.frames - 2, 0)), a = info.frames > 1 ? x - frame : 0;
+  const count = moving.length;
+  for (let k = 0; k < count; k++) blend(bodies[moving[k]], motion, (frame * count + k) * 7, count * 7, a);
+  stretch(frame, a);
   const previous = focus.clone();
-  focus.fromArray(focusPath, 3 * frame);
-  if (state.camera === 'bundle') place(camera, cameraPath, 7 * frame);
+  focus.fromArray(focusPath, 3 * frame).lerp(along.fromArray(focusPath, 3 * Math.min(frame + 1, info.frames - 1)), a);
+  if (state.camera === 'bundle') blend(camera, cameraPath, 7 * frame, 7, a);
   else { const step = focus.clone().sub(previous); camera.position.add(step); controls.target.add(step); controls.update(); }
   dirty = true;
+}
+
+function show(frame) {
+  at(frame / info.fps);
 }
 
 /** Light from `sun_azimuth` degrees right of straight behind the camera, `sun_elevation` degrees up. */
@@ -316,30 +342,6 @@ function resize() {
   size(width, height, Math.max(window.devicePixelRatio, 2));
 }
 
-const output = document.createElement('canvas');
-/** Draw frames of `width` by `height` from now on, rendered `scale` times larger and shrunk. */
-function capture(width, height, scale = 2) {
-  fixed = true;
-  output.width = width;
-  output.height = height;
-  size(width, height, scale);
-}
-
-/** A frame at the capture size with its label, as base64 RGBA rows from the top. */
-function frame(i) {
-  show(i);
-  render();
-  dirty = false;
-  const context = output.getContext('2d', { willReadFrequently: true });
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(renderer.domElement, 0, 0, output.width, output.height);
-  label(context, output.width, output.height);
-  const pixels = context.getImageData(0, 0, output.width, output.height).data;
-  let text = '';
-  for (let k = 0; k < pixels.length; k += 0x8000) text += String.fromCharCode.apply(null, pixels.subarray(k, k + 0x8000));
-  return btoa(text);
-}
-
 /** The current frame with its label, as a canvas. */
 function picture() {
   render();
@@ -352,14 +354,118 @@ function picture() {
   return canvas;
 }
 
+const output = document.createElement('canvas');
+/** The scene at a time, with its label, on the `output` canvas: drawn twice as large and shrunk. */
+function draw(time) {
+  at(time);
+  render();
+  dirty = false;
+  const context = output.getContext('2d', { willReadFrequently: true });
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(renderer.domElement, 0, 0, output.width, output.height);
+  label(context, output.width, output.height);
+  return context;
+}
+
+const tick = () => new Promise(resolve => setTimeout(resolve));
+
+/**
+ * A looping GIF of `count` frames: one palette for the whole clip, and pixels that change by no
+ * more than HOLD keep their colour, stored as see-through so that only changes take space.
+ */
+async function gif(count, fps, progress) {
+  const { width, height } = output, area = width * height;
+  const samples = Math.min(count, 12), pool = new Uint8ClampedArray(samples * area * 4);
+  for (let s = 0; s < samples; s++) {
+    const time = (Math.round((s * (count - 1)) / Math.max(samples - 1, 1))) / fps;
+    pool.set(draw(time).getImageData(0, 0, width, height).data, s * area * 4);
+  }
+  const colours = palette(pool, 255), clear = colours.length, index = indexer(colours);
+  colours.push([0, 0, 0]);
+  const encoder = GIFEncoder(), shown = new Uint8ClampedArray(area * 4), kept = new Uint8Array(area);
+  for (let k = 0; k < count; k++) {
+    const pixels = draw(k / fps).getImageData(0, 0, width, height).data;
+    for (let p = 0; p < area; p++) {
+      const i = 4 * p;
+      const change = Math.max(Math.abs(pixels[i] - shown[i]), Math.abs(pixels[i + 1] - shown[i + 1]), Math.abs(pixels[i + 2] - shown[i + 2]));
+      kept[p] = k > 0 && change <= HOLD ? 1 : 0;
+      if (!kept[p]) { shown[i] = pixels[i]; shown[i + 1] = pixels[i + 1]; shown[i + 2] = pixels[i + 2]; shown[i + 3] = 255; }
+    }
+    const indices = index(shown);
+    if (k > 0) for (let p = 0; p < area; p++) if (kept[p]) indices[p] = clear;
+    encoder.writeFrame(indices, width, height, { palette: k === 0 ? colours : undefined, delay: 1000 / fps, transparent: k > 0, transparentIndex: clear, dispose: 1 });
+    progress((k + 1) / count);
+    await tick();
+  }
+  encoder.finish();
+  return new Blob([encoder.bytes()], { type: 'image/gif' });
+}
+
+/** An H.264 MP4 of `count` frames, encoded by the browser. */
+async function mp4(count, fps, progress) {
+  const { width, height } = output;
+  if (!(await canEncodeVideo('avc', { width, height }))) throw new Error('this browser cannot encode H.264 video');
+  const target = new BufferTarget();
+  const file = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+  const source = new CanvasSource(output, { codec: 'avc', bitrate: QUALITY_HIGH });
+  file.addVideoTrack(source, { frameRate: fps });
+  await file.start();
+  for (let k = 0; k < count; k++) {
+    draw(k / fps);
+    await source.add(k / fps, 1 / fps);
+    progress((k + 1) / count);
+  }
+  await file.finalize();
+  return new Blob([target.buffer], { type: 'video/mp4' });
+}
+
+const FORMATS = { gif: { fps: 50, encode: gif }, mp4: { fps: 60, encode: mp4 } };
+
+/** The clip as a GIF (50 fps) or MP4 (60 fps) of `side` by `side` pixels, with the current look. */
+async function record(format, side, progress = () => {}) {
+  const { fps, encode } = FORMATS[format];
+  const count = Math.floor(((info.frames - 1) / info.fps) * fps + 1e-6) + 1;
+  const frame = player.frame(), playing = player.playing();
+  player.stop();
+  fixed = true;
+  output.width = output.height = side;
+  size(side, side, 2);
+  try {
+    return await encode(count, fps, progress);
+  } finally {
+    fixed = false;
+    resize();
+    show(frame);
+    if (playing) player.play();
+  }
+}
+
 function download(name, url) {
   const link = Object.assign(document.createElement('a'), { href: url, download: name });
   link.click();
 }
 
+const status = Object.assign(document.createElement('output'), { className: 'status' });
+async function save(format) {
+  if (busy) return;
+  busy = true;
+  const name = format.toUpperCase();
+  try {
+    const file = await record(format, state.video_size, done => (status.textContent = `${name} ${Math.round(100 * done)}%`));
+    const url = URL.createObjectURL(file);
+    download(`${info.name}.${format}`, url);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    status.textContent = `${name} ${(file.size / 1e6).toFixed(1)} MB`;
+  } catch (error) {
+    status.textContent = `${name}: ${error.message}`;
+  } finally {
+    busy = false;
+  }
+}
+
 const degrees = v => `${v}°`, decimals = d => v => (+v).toFixed(d);
-const host = document.getElementById('panel'), playback = document.getElementById('playback');
-const controlsPanel = host && panel(host, [
+const host = document.getElementById('panel');
+const controlsPanel = panel(host, [
   { type: 'group', label: 'Light' },
   { type: 'range', key: 'sun', label: 'Sun', min: 0, max: 8, step: 0.1, value: look.sun, format: decimals(1) },
   { type: 'range', key: 'sun_azimuth', label: 'Sun azimuth', min: -180, max: 180, step: 1, value: look.sun_azimuth, format: degrees },
@@ -384,30 +490,36 @@ const controlsPanel = host && panel(host, [
   { type: 'segmented', key: 'camera', label: 'View', value: look.camera, options: [{ value: 'bundle', label: 'Clip' }, { value: 'orbit', label: 'Orbit' }] },
   { type: 'range', key: 'zoom', label: 'Zoom', min: 0.5, max: 3, step: 0.05, value: look.zoom, format: v => `${(+v).toFixed(2)}×` },
   { type: 'segmented', key: 'speed', label: 'Speed', value: look.speed, options: [{ value: 0.25, label: '¼×' }, { value: 0.5, label: '½×' }, { value: 1, label: '1×' }, { value: 2, label: '2×' }] },
+  { type: 'group', label: 'Save' },
+  { type: 'segmented', key: 'video_size', label: 'Video size', value: look.video_size, options: [320, 640, 1080, 2160].map(v => ({ value: v, label: `${v}` })) },
   { type: 'buttons', items: [
     { label: 'PNG', action: () => download(`${info.name}-${player.frame()}.png`, picture().toDataURL('image/png')) },
+    { label: 'GIF', action: () => save('gif') },
+    { label: 'MP4', action: () => save('mp4') },
+  ] },
+  { type: 'buttons', items: [
     { label: 'Look', action: s => download('look.json', `data:application/json,${encodeURIComponent(JSON.stringify(s, null, 2))}`) },
     { label: 'Reset', action: 'reset' },
   ] },
 ], apply, { vertical: true });
+host.append(status);
 
-if (playback) player = scrubber(playback, {
+player = scrubber(document.getElementById('playback'), {
   count: info.frames, rate: () => info.fps * state.speed, format: i => `${(i / info.fps).toFixed(2)} s`, onInput: show,
 });
 controls.addEventListener('change', () => (dirty = true));
 new ResizeObserver(resize).observe(stage);
-apply(controlsPanel?.state ?? look, 'reset');
+apply(controlsPanel.state, 'reset');
 resize();
 renderer.setAnimationLoop(() => { if (dirty) { dirty = false; render(); } });
-if (player && info.frames > 1) player.play();
+if (info.frames > 1) player.play();
 
 window.viewer = {
   frames: info.frames,
   fps: info.fps,
   panel: controlsPanel,
-  show(i) { if (player) { player.stop(); player.set(i); } else show(i); render(); },
+  show(i) { player.stop(); player.set(i); render(); },
   png: () => picture().toDataURL('image/png'),
-  capture,
-  frame,
+  record,
   ready: true,
 };

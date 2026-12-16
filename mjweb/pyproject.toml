@@ -6,13 +6,12 @@ authors = [
 version = "0.1.0"
 requires-python = ">=3.13"
 readme = "README.md"
-description = "Render clip bundles of MuJoCo scenes and motion as web pages, GIFs and MP4s."
+description = "Render clip bundles of MuJoCo scenes and motion as web pages."
 license = {text = "MIT License"}
 dependencies = [
     "mujoco==3.15.0",
     "numpy==2.5.5",
     "pillow==13.0.0",
-    "playwright==1.66.0",
     "pyarrow==26.0.1",
     "tyro==1.0.17",
 ]
