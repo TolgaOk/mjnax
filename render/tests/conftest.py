@@ -1,7 +1,8 @@
 """A small bundle: a free body with a hinged arm, a mocap target, and an infinite floor.
 
 The floor has a checker texture and the arm a textured mesh; a site and a collision geom are
-hidden, and the target overrides its material's colour.
+hidden, the target overrides its material's colour, and a tendon ties the hidden site to the
+arm's tip.
 """
 
 import json
@@ -49,6 +50,12 @@ SCENE = """
             rgba="0.3 0.7 0.5 1"/>
     </body>
   </worldbody>
+  <tendon>
+    <spatial name="leash" width="0.01" rgba="0.9 0.9 0.2 1">
+      <site site="hidden"/>
+      <site site="tip"/>
+    </spatial>
+  </tendon>
 </mujoco>
 """
 

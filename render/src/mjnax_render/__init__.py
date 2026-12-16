@@ -15,6 +15,6 @@ three.js, with a panel of visual properties.
 from mjnax_render.bundle import Bundle
 from mjnax_render.html import Html, Look, page
 from mjnax_render.motion import Frames
-from mjnax_render.scene import Item, Mesh, Scene
+from mjnax_render.scene import Item, Mesh, Scene, Tendon
 
-__all__ = ["Bundle", "Frames", "Html", "Item", "Look", "Mesh", "Scene", "page"]
+__all__ = ["Bundle", "Frames", "Html", "Item", "Look", "Mesh", "Scene", "Tendon", "page"]

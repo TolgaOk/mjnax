@@ -135,3 +135,16 @@ def test_packing_keeps_the_arrays(scene):
     assert header == "data:image/webp;base64"
     assert Image.open(io.BytesIO(base64.b64decode(encoded))).size == (64, 64)
     assert description["fps"] == pytest.approx(20)
+
+
+def test_tendons_run_between_their_sites(bundle, scene):
+    mj_model = bundle.spec().compile()
+    mj_data = structs.MjData(mj_model)
+    frames = Frames.sample(mj_model, bundle, fps=20)
+    (leash,) = scene.tendons
+    assert (leash.name, leash.width, leash.count) == ("leash", 0.01, 1)
+    assert leash.rgba == pytest.approx((0.9, 0.9, 0.2, 1))
+    for frame in (0, 6):
+        frames.pose(mj_model, mj_data, frame)
+        np.testing.assert_allclose(scene.paths[frame, leash.start, 0], mj_data.site("hidden").xpos)
+        np.testing.assert_allclose(scene.paths[frame, leash.start, 1], mj_data.site("tip").xpos)

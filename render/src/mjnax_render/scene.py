@@ -80,6 +80,25 @@ class Item:
     repeat: tuple[float, ...] = (1.0, 1.0)
 
 
+@dataclasses.dataclass(frozen=True)
+class Tendon:
+    """A visible spatial tendon, drawn as straight segments between its path points.
+
+    Attributes:
+        name: Its name in the model, possibly empty.
+        rgba: The colour MuJoCo draws it with.
+        width: Radius of its segments.
+        start: Index of its first segment in ``Scene.paths``.
+        count: Number of its segments in ``Scene.paths``; unused ones have no length.
+    """
+
+    name: str
+    rgba: tuple[float, ...]
+    width: float
+    start: int
+    count: int
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class Scene:
     """The visible parts of a bundle's scene, posed at evenly spaced frame times.
@@ -102,6 +121,8 @@ class Scene:
         haze: Colour of the haze in the distance.
         ground: Average colour of the lowest plane.
         skipped: Names of visible geoms whose shapes can't be drawn, such as height fields.
+        tendons: Visible spatial tendons.
+        paths: Ends of the tendons' segments, shape ``(F, S, 2, 3)``.
     """
 
     name: str
@@ -120,6 +141,8 @@ class Scene:
     haze: tuple[float, ...]
     ground: tuple[float, ...]
     skipped: tuple[str, ...] = ()
+    tendons: tuple[Tendon, ...] = ()
+    paths: np.ndarray = dataclasses.field(default_factory=lambda: np.zeros((0, 0, 2, 3)))
 
     @classmethod
     def of(cls, bundle: Bundle, fps: float = 50.0) -> Scene:
@@ -136,6 +159,8 @@ class Scene:
         camera = np.zeros((len(frames), 7))
         focus = np.zeros((len(frames), 3))
         where = np.zeros((len(frames), len(found.places), 3))
+        shown = _tendons(mj_model)
+        segments = []
         for frame in range(len(frames)):
             frames.pose(mj_model, mj_data, frame)
             pose[frame, :, :3] = mj_data.xpos[bodies]
@@ -147,6 +172,8 @@ class Scene:
                 where[frame, k] = (mj_data.geom_xpos if kind == "geom" else mj_data.site_xpos)[
                     index
                 ]
+            segments.append([_segments(mj_data, t) for t in shown])
+        tendons, paths = _paths(mj_model, shown, segments)
         haze = tuple(float(x) for x in mj_model.vis.rgba.haze[:3])
         return cls(
             name=bundle.path.name,
@@ -169,6 +196,8 @@ class Scene:
             haze=haze,
             ground=found.ground(haze),
             skipped=tuple(found.skipped),
+            tendons=tendons,
+            paths=paths,
         )
 
     @property
@@ -232,6 +261,8 @@ class Scene:
             "items": [dataclasses.asdict(item) for item in self.items],
             "meshes": meshes,
             "textures": textures,
+            "tendons": [dataclasses.asdict(tendon) for tendon in self.tendons],
+            "paths": blob.add(self.paths.astype(np.float32)),
         }
         return description, blob.data()
 
@@ -283,9 +314,8 @@ class _Found:
         """Add a geom or site, unless it is see-through or can't be drawn."""
         m = self.mj_model
         texture, repeat, uniform = -1, np.ones(2), True
+        rgba = _colour(m, matid, rgba)
         if matid >= 0:
-            if np.array_equal(rgba, DEFAULT_RGBA):
-                rgba = m.mat_rgba[matid]
             texture = int(m.mat_texid[matid, int(enums.mjtTextureRole.mjTEXROLE_RGB)])
             repeat, uniform = m.mat_texrepeat[matid], bool(m.mat_texuniform[matid])
         if rgba[3] == 0:
@@ -364,6 +394,62 @@ class _Blob:
 
 def _floats(values) -> tuple[float, ...]:
     return tuple(float(x) for x in values)
+
+
+def _colour(mj_model: structs.MjModel, matid: int, rgba: np.ndarray) -> np.ndarray:
+    """The colour MuJoCo draws with: its own, unless it is the default and a material is set."""
+    if matid >= 0 and np.array_equal(rgba, DEFAULT_RGBA):
+        return mj_model.mat_rgba[matid]
+    return rgba
+
+
+def _tendons(mj_model: structs.MjModel) -> list[int]:
+    """The tendons that MuJoCo draws by default, unless they are see-through."""
+    m, option = mj_model, structs.MjvOption()
+    return [
+        t
+        for t in range(m.ntendon)
+        if option.tendongroup[m.tendon_group[t]]
+        and _colour(m, m.tendon_matid[t], m.tendon_rgba[t])[3] > 0
+    ]
+
+
+def _segments(mj_data: structs.MjData, tendon: int) -> list[np.ndarray]:
+    """The straight segments of a tendon's path, which pulleys break."""
+    start, count = mj_data.ten_wrapadr[tendon], mj_data.ten_wrapnum[tendon]
+    points = mj_data.wrap_xpos.reshape(-1, 3)[start : start + count]
+    objects = mj_data.wrap_obj.reshape(-1)[start : start + count]
+    return [
+        points[j : j + 2].copy()
+        for j in range(count - 1)
+        if objects[j] != -2 and objects[j + 1] != -2
+    ]
+
+
+def _paths(
+    mj_model: structs.MjModel, shown: list[int], segments: list[list[list[np.ndarray]]]
+) -> tuple[tuple[Tendon, ...], np.ndarray]:
+    """Tendons with paths and the ends of their segments at every frame, as many as each ever has."""
+    m = mj_model
+    counts = [max((len(frame[k]) for frame in segments), default=0) for k in range(len(shown))]
+    starts = np.concatenate([[0], np.cumsum(counts)]).astype(int)
+    paths = np.zeros((len(segments), int(starts[-1]), 2, 3))
+    for frame, found in enumerate(segments):
+        for k, pieces in enumerate(found):
+            for j, piece in enumerate(pieces):
+                paths[frame, starts[k] + j] = piece
+    tendons = tuple(
+        Tendon(
+            name=m.tendon(t).name,
+            rgba=_floats(_colour(m, m.tendon_matid[t], m.tendon_rgba[t])),
+            width=float(m.tendon_width[t]),
+            start=int(starts[k]),
+            count=counts[k],
+        )
+        for k, t in enumerate(shown)
+        if counts[k]
+    )
+    return tendons, paths
 
 
 def _mesh(mj_model: structs.MjModel, mesh: int) -> Mesh:
