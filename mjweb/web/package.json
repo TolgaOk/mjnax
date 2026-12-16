@@ -5,9 +5,13 @@
   "description": "Source of the page that mjweb writes; built into ../mjweb/web.",
   "scripts": {
     "build": "node build.mjs",
-    "check": "node check.mjs"
+    "check": "node check.mjs",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "node --test 'test/*.test.mjs'"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "d3-selection": "3.0.1",
     "esbuild": "0.28.2",
     "gifenc": "1.0.3",
