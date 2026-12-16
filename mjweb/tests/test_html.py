@@ -78,6 +78,6 @@ def test_html_writes_a_page_per_bundle(tmp_path, bundle_path):
 
 def test_command_writes_pages(tmp_path, bundle_path, monkeypatch):
     out = tmp_path / "pages"
-    monkeypatch.setattr(sys, "argv", ["mjnax-render", "html", str(bundle_path), "--out", str(out)])
+    monkeypatch.setattr(sys, "argv", ["mjweb", "html", str(bundle_path), "--out", str(out)])
     main()
     assert (out / "clip.html").exists()

@@ -8,8 +8,8 @@ A bundle is a directory written by a producer, such as ``scripts/clips.py``:
 - ``meta.json``: ``version`` (1), ``camera`` (the camera's name), and optionally
   ``label`` (text to show with the clip), along with the producer's own fields.
 
-``mjnax-render html`` writes each bundle as a self-contained web page that plays its motion in
-three.js, with a panel of visual properties; ``mjnax-render gif`` and ``mjnax-render mp4``
+``mjweb html`` writes each bundle as a self-contained web page that plays its motion in
+three.js, with a panel of visual properties; ``mjweb gif`` and ``mjweb mp4``
 render videos drawn by the same pages, without their controls, in headless Chrome.
 """
 

@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
-mjnax-render = "mjnax_render.cli:main"
+mjweb = "mjnax_render.cli:main"
 
 [dependency-groups]
 dev = [

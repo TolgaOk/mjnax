@@ -1,6 +1,7 @@
-# mjnax-render
+# mjweb
 
-Render clip bundles of MuJoCo scenes and motion as web pages, GIFs and MP4s.
+Render clip bundles of MuJoCo scenes and motion as web pages, GIFs and MP4s, with the
+`mjweb` command of the Python package `mjnax-render` (`import mjnax_render`).
 
 A bundle is a directory written by a producer, such as `scripts/clips.py` of mjnax:
 
@@ -13,13 +14,13 @@ A bundle is a directory written by a producer, such as `scripts/clips.py` of mjn
 ## Pages
 
 ```sh
-mjnax-render html dev/clips/* --out pages
+mjweb html dev/clips/* --out pages
 ```
 
 writes one `pages/<bundle>.html` per bundle: a single file that works offline and plays the
 motion in three.js, with a panel of visual properties (light, shadows, ambient occlusion,
 surfaces, haze, camera, playback). Its buttons save the current frame as PNG and the panel as
-`look.json`; `--look look.json` starts every page from that look. See `mjnax-render html --help`.
+`look.json`; `--look look.json` starts every page from that look. See `mjweb html --help`.
 
 The motion is sampled at `--fps` (60): positions move between recorded states at constant
 generalized velocity, so free and ball joints turn along the shortest rotation. Pages draw the
@@ -38,8 +39,8 @@ page of 1–4 MB.
 ## Videos
 
 ```sh
-mjnax-render gif dev/clips/* --out gifs     # 320 x 320 at 50 fps
-mjnax-render mp4 dev/clips/* --out mp4s     # 640 x 640 at 60 fps
+mjweb gif dev/clips/* --out gifs     # 320 x 320 at 50 fps
+mjweb mp4 dev/clips/* --out mp4s     # 640 x 640 at 60 fps
 ```
 
 render each bundle's page without its controls in headless Chrome, frame by frame, and encode

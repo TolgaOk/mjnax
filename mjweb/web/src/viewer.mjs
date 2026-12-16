@@ -1,5 +1,5 @@
 /**
- * The page that mjnax-render html writes: a bundle's scene in three.js, its motion, and a panel of
+ * The page that mjweb html writes: a bundle's scene in three.js, its motion, and a panel of
  * visual properties. The page holds three JSON or base64 blocks: #scene (what to draw), #look
  * (where the panel starts) and #data (gzip of the arrays #scene refers to). Pages without #panel
  * and #playback draw with the look as it is, for capture: window.viewer.capture() fixes the size

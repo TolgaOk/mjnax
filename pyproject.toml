@@ -37,7 +37,7 @@ addopts = "-m 'not download'"
 markers = ["download: downloads datasets; run with -m download"]
 
 [tool.ty.src]
-exclude = ["dev", "render", "scripts"]
+exclude = ["dev", "mjweb", "scripts"]
 
 [tool.ruff]
 line-length = 100

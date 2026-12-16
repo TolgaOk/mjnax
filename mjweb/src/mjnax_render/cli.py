@@ -1,4 +1,4 @@
-"""The ``mjnax-render`` command."""
+"""The ``mjweb`` command."""
 
 from typing import Annotated
 
@@ -21,6 +21,8 @@ type Command = (
 
 
 def main() -> None:
-    """Run a subcommand of ``mjnax-render``: ``html``, ``gif`` or ``mp4``."""
-    command = tyro.cli(Command, description="Render clip bundles of MuJoCo scenes and motion.")
+    """Run a subcommand of ``mjweb``: ``html``, ``gif`` or ``mp4``."""
+    command = tyro.cli(
+        Command, prog="mjweb", description="Render clip bundles of MuJoCo scenes and motion."
+    )
     command.run()
