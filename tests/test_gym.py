@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from mujoco import _enums as enums
 from mujoco import _functions as functions
 
 import mjnax.env
@@ -152,11 +153,20 @@ def test_ant_reports_zero_external_forces():
     ],
 )
 def test_reset_distribution_matches_gym(name, scale, normal):
+    """MuJoCo 2.1.0 normalizes free-joint quaternions in ``mj_forward``, so on its engine
+    they are unit and the uniform offsets are checked on the other coordinates."""
     count = 4000
     env = _make(name, backend=physics.Mujoco)
     keys = jax.random.split(jax.random.key(0), count)
     data = jax.jit(jax.vmap(lambda key: env.task.reset(key, env.physics)))(keys)
-    offset = np.asarray(data.qpos) - env.physics.mj_model.qpos0
+    mj_model = env.physics.mj_model
+    offset = np.asarray(data.qpos) - mj_model.qpos0
+    if cast(physics.Mujoco, env.physics).engine is not None:
+        free = mj_model.jnt_qposadr[mj_model.jnt_type == enums.mjtJoint.mjJNT_FREE]
+        quat = (free[:, None] + np.arange(3, 7)).ravel()
+        norms = np.linalg.norm(np.asarray(data.qpos)[:, quat].reshape(count, -1, 4), axis=-1)
+        np.testing.assert_allclose(norms, 1.0, atol=1e-7)
+        offset = np.delete(offset, quat, axis=1)
     assert np.abs(offset).max() <= scale
     np.testing.assert_allclose(offset.std(0), scale / np.sqrt(3), rtol=0.1)
     qvel = np.asarray(data.qvel)
