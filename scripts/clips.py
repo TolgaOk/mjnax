@@ -2,7 +2,8 @@
 
 Each clip gets a directory with ``scene.xml``, the themed model with its scenery and
 view camera; ``motion.parquet``, the time, positions, velocities, and mocap poses of
-each control step; and ``meta.json``, the env, the motion's source, and the camera.
+each control step; and ``meta.json``, the env, the motion's source, the camera, and a
+label to show with the clip.
 
 Examples:
     Export every clip::
@@ -180,14 +181,15 @@ class Named:
 
 @dataclasses.dataclass(frozen=True)
 class Clip:
-    """A clip in ``docs/clips``: its env, motion, view, and the width of lanes along +x,
-    if any, and where and how long to export it.
+    """A clip in ``docs/clips``: its env, motion, view, label, and the width of lanes along
+    +x, if any, and where and how long to export it.
 
     Attributes:
         name: Name of the clip's directory.
         env: Registered env.
         motion: Where the motion comes from.
         view: The camera to watch through: one added, or one of the model's.
+        label: Text to show with the clip, such as its source.
         lanes: Width of lanes along +x, or ``None`` for no lanes.
         ground: Height of the ground, on which the lanes lie.
         key_light: Whether to add the theme's key light, for a model without lights.
@@ -199,6 +201,7 @@ class Clip:
     env: str
     motion: Motion
     view: Orbit | Named
+    label: str
     lanes: float | None = None
     ground: float = 0.0
     key_light: bool = False
@@ -241,6 +244,7 @@ class Clip:
             "source": self.motion.source,
             "dt": dt,
             "camera": self.view.name,
+            "label": self.label,
             "joints": [
                 {
                     "name": mj_model.joint(j).name,
@@ -262,6 +266,7 @@ class MinariHumanoid(Clip):
     env: str = "gymnasium/Humanoid-v5"
     motion: MinariLocomotion = MinariLocomotion("minari/humanoid-expert-v0", start=150, hidden=2)
     view: Orbit = Orbit("torso", distance=3.8, azimuth=90.0, elevation=-12.0)
+    label: str = "Minari/humanoid-expert-v0"
     lanes: float = 1.0
 
 
@@ -273,6 +278,7 @@ class MinariPusher(Clip):
     env: str = "gymnasium/Pusher-v5"
     motion: PusherObs = PusherObs("minari/pusher-expert-v0")
     view: Orbit = Orbit((0.2, -0.2, -0.25), distance=2.4, azimuth=160.0, elevation=-30.0)
+    label: str = "Minari/pusher-expert-v0"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -283,6 +289,7 @@ class MinariHopper(Clip):
     env: str = "gymnasium/Hopper-v5"
     motion: MinariLocomotion = MinariLocomotion("minari/hopper-expert-v0", start=150, hidden=1)
     view: Orbit = Orbit("torso", distance=3.2, azimuth=90.0, elevation=-12.0)
+    label: str = "Minari/hopper-expert-v0"
     lanes: float = 0.6
 
 
@@ -294,6 +301,7 @@ class D4rlAnt(Clip):
     env: str = "gym/Ant-v2"
     motion: D4rl = D4rl("d4rl/ant-expert-v2", episode=19, start=800)
     view: Orbit = Orbit("torso", distance=4.0, azimuth=90.0, elevation=-25.0)
+    label: str = "D4RL/ant-expert-v2"
     lanes: float = 2.2
 
 
@@ -305,6 +313,7 @@ class D4rlHalfCheetah(Clip):
     env: str = "gym/HalfCheetah-v2"
     motion: D4rl = D4rl("d4rl/halfcheetah-expert-v2", start=150)
     view: Orbit = Orbit("torso", distance=3.2, azimuth=90.0, elevation=-15.0)
+    label: str = "D4RL/halfcheetah-expert-v2"
     lanes: float = 0.6
 
 
@@ -316,6 +325,7 @@ class D4rlWalker2d(Clip):
     env: str = "gym/Walker2d-v2"
     motion: D4rl = D4rl("d4rl/walker2d-expert-v2", start=150)
     view: Orbit = Orbit("torso", distance=3.2, azimuth=90.0, elevation=-12.0)
+    label: str = "D4RL/walker2d-expert-v2"
     lanes: float = 0.6
 
 
@@ -327,6 +337,7 @@ class PlaygroundFingerTurnHard(Clip):
     env: str = "playground/FingerTurnHard"
     motion: Random = Random(seed=0)
     view: Named = Named("cam0")
+    label: str = "Playground/FingerTurnHard"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -337,6 +348,7 @@ class PlaygroundBallInCup(Clip):
     env: str = "playground/BallInCup"
     motion: Random = Random(seed=0)
     view: Named = Named("cam0")
+    label: str = "Playground/BallInCup"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -347,6 +359,7 @@ class PlaygroundFishSwim(Clip):
     env: str = "playground/FishSwim"
     motion: Random = Random(seed=0)
     view: Orbit = Orbit("torso", distance=0.6, azimuth=120.0, elevation=-30.0)
+    label: str = "Playground/FishSwim"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -357,6 +370,7 @@ class GymnasiumInvertedDoublePendulum(Clip):
     env: str = "gymnasium/InvertedDoublePendulum-v5"
     motion: Random = Random(seed=0)
     view: Orbit = Orbit((0.0, 0.0, 0.3), distance=3.0, azimuth=90.0, elevation=-25.0)
+    label: str = "Gymnasium/InvertedDoublePendulum-v5"
     key_light: bool = True
 
 
@@ -368,6 +382,7 @@ class GymnasiumSwimmer(Clip):
     env: str = "gymnasium/Swimmer-v5"
     motion: Random = Random(seed=0)
     view: Named = Named("track")
+    label: str = "Gymnasium/Swimmer-v5"
     lanes: float = 2.6
     ground: float = -0.1
 
@@ -380,6 +395,7 @@ class GymnasiumHumanoidStandup(Clip):
     env: str = "gymnasium/HumanoidStandup-v5"
     motion: Random = Random(seed=0)
     view: Orbit = Orbit("torso", distance=3.2, azimuth=90.0, elevation=-20.0)
+    label: str = "Gymnasium/HumanoidStandup-v5"
 
 
 @dataclasses.dataclass(frozen=True)
