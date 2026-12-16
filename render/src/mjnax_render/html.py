@@ -80,7 +80,13 @@ class Look:
         return cls(**values)
 
 
-def page(scene: Scene, look: Look = Look(), texture_size: int = 2048, quality: int = 90) -> str:
+def page(
+    scene: Scene,
+    look: Look = Look(),
+    texture_size: int = 2048,
+    quality: int = 90,
+    controls: bool = True,
+) -> str:
     """A self-contained web page that plays a scene.
 
     Args:
@@ -88,6 +94,8 @@ def page(scene: Scene, look: Look = Look(), texture_size: int = 2048, quality: i
         look: How the page draws it at first.
         texture_size: Largest side of a texture, in pixels.
         quality: WebP quality of lossy textures.
+        controls: Whether the page has playback and a panel; without them it shows the look
+            as it is, still, for capture.
     """
     description, data = scene.pack(texture_size=texture_size, quality=quality)
     web = resources.files("mjnax_render") / "web"
@@ -98,6 +106,8 @@ def page(scene: Scene, look: Look = Look(), texture_size: int = 2048, quality: i
         "LOOK": _inline(json.dumps(dataclasses.asdict(look))),
         "DATA": base64.b64encode(gzip.compress(data, compresslevel=6, mtime=0)).decode(),
         "SCRIPT": _inline(web.joinpath("viewer.js").read_text()),
+        "PLAYBACK": '<div id="playback"></div>' if controls else "",
+        "PANEL": '<aside id="panel"></aside>' if controls else "",
     }
     template = web.joinpath("viewer.html").read_text()
     return re.sub(r"@@([A-Z]+)@@", lambda match: parts[match.group(1)], template)
@@ -126,7 +136,7 @@ class Html:
 
     bundles: tyro.conf.Positional[tuple[Path, ...]]
     out: Path = Path("pages")
-    fps: float = 50.0
+    fps: float = 60.0
     look: Path | None = None
     texture_size: int = 2048
     quality: int = 90

@@ -1,7 +1,9 @@
 /**
  * The page that mjnax-render html writes: a bundle's scene in three.js, its motion, and a panel of
  * visual properties. The page holds three JSON or base64 blocks: #scene (what to draw), #look
- * (where the panel starts) and #data (gzip of the arrays #scene refers to).
+ * (where the panel starts) and #data (gzip of the arrays #scene refers to). Pages without #panel
+ * and #playback draw with the look as it is, for capture: window.viewer.capture() fixes the size
+ * of frames and window.viewer.frame(i) returns one as base64 RGBA.
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -29,6 +31,18 @@ async function unpack(text) {
   const binary = atob(text.trim()), bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
+/** The result of `make` with Math.random seeded (mulberry32), so that its noise is the same on every load. */
+function seeded(make, seed = 1) {
+  const random = Math.random;
+  Math.random = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  try { return make(); } finally { Math.random = random; }
 }
 
 /** Put an object at a MuJoCo pose: position, then quaternion (w, x, y, z), from `offset` in `array`. */
@@ -132,6 +146,16 @@ for (const item of info.items) {
   bodies[item.body].add(object);
 }
 
+const rod = new THREE.CylinderGeometry(1, 1, 1, 12).translate(0, 0.5, 0);
+const segments = info.tendons.flatMap(tendon => Array.from({ length: tendon.count }, () => {
+  const segment = new THREE.Mesh(rod, surface({ rgba: tendon.rgba, texture: null, repeat: [1, 1] }));
+  segment.castShadow = tendon.rgba[3] === 1;
+  segment.receiveShadow = true;
+  segment.name = tendon.name;
+  world.add(segment);
+  return segment;
+}));
+
 const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
   uniforms: { top: { value: srgb(info.sky.top) }, horizon: { value: srgb(info.sky.horizon) }, haze: { value: srgb(info.haze) } },
@@ -167,19 +191,37 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enabled = false;
 
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
-const ao = new GTAOPass(world, camera, 1, 1);
+const ao = seeded(() => new GTAOPass(world, camera, 1, 1));
 ao.updateGtaoMaterial({ samples: 24 });
 ao.updatePdMaterial({ samples: 24, rings: 3, radius: 6 });
 composer.addPass(new RenderPass(world, camera));
 composer.addPass(ao);
 composer.addPass(new OutputPass());
 
-const cameraPath = read(info.camera), focusPath = read(info.focus), motion = read(info.motion);
+const cameraPath = read(info.camera), focusPath = read(info.focus), motion = read(info.motion), paths = read(info.paths);
+const widths = info.tendons.flatMap(tendon => Array(tendon.count).fill(tendon.width));
+const ends = [new THREE.Vector3(), new THREE.Vector3()], along = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
 const focus = new THREE.Vector3().fromArray(focusPath, 0);
-let state = { ...look }, dirty = true;
+let state = { ...look }, dirty = true, fixed = false, player = null;
+
+/** Stretch tendon segments between the ends of their path at a frame; unused ones hide. */
+function stretch(frame) {
+  segments.forEach((segment, k) => {
+    ends[0].fromArray(paths, (frame * segments.length + k) * 6);
+    ends[1].fromArray(paths, (frame * segments.length + k) * 6 + 3);
+    along.subVectors(ends[1], ends[0]);
+    const length = along.length();
+    segment.visible = length > 1e-9;
+    if (!segment.visible) return;
+    segment.position.copy(ends[0]);
+    segment.quaternion.setFromUnitVectors(up, along.divideScalar(length));
+    segment.scale.set(widths[k], length, widths[k]);
+  });
+}
 
 function show(frame) {
   for (let k = 0; k < moving.length; k++) place(bodies[moving[k]], motion, (frame * moving.length + k) * 7);
+  stretch(frame);
   const previous = focus.clone();
   focus.fromArray(focusPath, 3 * frame);
   if (state.camera === 'bundle') place(camera, cameraPath, 7 * frame);
@@ -211,14 +253,15 @@ function render() {
   aim();
   sky.position.copy(camera.position);
   composer.render();
-  label(overlay.getContext('2d'), overlay.width, overlay.height);
+  const context = overlay.getContext('2d');
+  context.clearRect(0, 0, overlay.width, overlay.height);
+  if (!fixed) label(context, overlay.width, overlay.height, 18 * renderer.getPixelRatio());
 }
 
-/** The clip's label on a rounded tag in the bottom-left corner: 15 px at a 320 px frame, at most 18 px on screen. */
-function label(context, width, height) {
-  context.clearRect(0, 0, width, height);
+/** The clip's label on a rounded tag in the bottom-left corner: 15 px at a 320 px frame, at most `cap` px. */
+function label(context, width, height, cap = Infinity) {
   if (!state.label || !info.label) return;
-  const size = Math.min((15 / 320) * height, 18 * renderer.getPixelRatio()), margin = (6 / 15) * size, pad = (5 / 15) * size;
+  const size = Math.min((15 / 320) * height, cap), margin = (6 / 15) * size, pad = (5 / 15) * size;
   context.font = `500 ${size}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
   const text = context.measureText(info.label);
   const ascent = text.actualBoundingBoxAscent, descent = text.actualBoundingBoxDescent;
@@ -256,15 +299,45 @@ function apply(s, key) {
   dirty = true;
 }
 
-function resize() {
-  const { width, height } = stage.getBoundingClientRect();
+function size(width, height, ratio) {
+  renderer.setPixelRatio(ratio);
   renderer.setSize(width, height, false);
-  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setPixelRatio(ratio);
   composer.setSize(width, height);
-  overlay.width = Math.round(width * renderer.getPixelRatio());
-  overlay.height = Math.round(height * renderer.getPixelRatio());
+  overlay.width = Math.round(width * ratio);
+  overlay.height = Math.round(height * ratio);
   camera.aspect = width / height;
   dirty = true;
+}
+
+function resize() {
+  if (fixed) return;
+  const { width, height } = stage.getBoundingClientRect();
+  size(width, height, Math.max(window.devicePixelRatio, 2));
+}
+
+const output = document.createElement('canvas');
+/** Draw frames of `width` by `height` from now on, rendered `scale` times larger and shrunk. */
+function capture(width, height, scale = 2) {
+  fixed = true;
+  output.width = width;
+  output.height = height;
+  size(width, height, scale);
+}
+
+/** A frame at the capture size with its label, as base64 RGBA rows from the top. */
+function frame(i) {
+  show(i);
+  render();
+  dirty = false;
+  const context = output.getContext('2d', { willReadFrequently: true });
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(renderer.domElement, 0, 0, output.width, output.height);
+  label(context, output.width, output.height);
+  const pixels = context.getImageData(0, 0, output.width, output.height).data;
+  let text = '';
+  for (let k = 0; k < pixels.length; k += 0x8000) text += String.fromCharCode.apply(null, pixels.subarray(k, k + 0x8000));
+  return btoa(text);
 }
 
 /** The current frame with its label, as a canvas. */
@@ -284,24 +357,25 @@ function download(name, url) {
   link.click();
 }
 
-const degrees = v => `${v}°`, fixed = d => v => (+v).toFixed(d);
-const controlsPanel = panel(document.getElementById('panel'), [
+const degrees = v => `${v}°`, decimals = d => v => (+v).toFixed(d);
+const host = document.getElementById('panel'), playback = document.getElementById('playback');
+const controlsPanel = host && panel(host, [
   { type: 'group', label: 'Light' },
-  { type: 'range', key: 'sun', label: 'Sun', min: 0, max: 8, step: 0.1, value: look.sun, format: fixed(1) },
+  { type: 'range', key: 'sun', label: 'Sun', min: 0, max: 8, step: 0.1, value: look.sun, format: decimals(1) },
   { type: 'range', key: 'sun_azimuth', label: 'Sun azimuth', min: -180, max: 180, step: 1, value: look.sun_azimuth, format: degrees },
   { type: 'range', key: 'sun_elevation', label: 'Sun elevation', min: 5, max: 90, step: 1, value: look.sun_elevation, format: degrees },
-  { type: 'range', key: 'sky', label: 'Sky light', min: 0, max: 5, step: 0.05, value: look.sky, format: fixed(2) },
-  { type: 'range', key: 'exposure', label: 'Exposure', min: 0.2, max: 3, step: 0.05, value: look.exposure, format: fixed(2) },
+  { type: 'range', key: 'sky', label: 'Sky light', min: 0, max: 5, step: 0.05, value: look.sky, format: decimals(2) },
+  { type: 'range', key: 'exposure', label: 'Exposure', min: 0.2, max: 3, step: 0.05, value: look.exposure, format: decimals(2) },
   { type: 'select', key: 'tone_mapping', label: 'Tone mapping', value: look.tone_mapping,
     options: [{ value: 'neutral', label: 'Neutral' }, { value: 'aces', label: 'ACES' }, { value: 'agx', label: 'AgX' }, { value: 'none', label: 'None' }] },
   { type: 'group', label: 'Shadows' },
   { type: 'switches', items: [{ key: 'shadows', label: 'Shadows', value: look.shadows }, { key: 'ao', label: 'Ambient occlusion', value: look.ao }] },
-  { type: 'range', key: 'softness', label: 'Softness', min: 0, max: 20, step: 0.5, value: look.softness, format: fixed(1) },
-  { type: 'range', key: 'ao_radius', label: 'Occlusion radius', min: 0.02, max: 1, step: 0.01, value: look.ao_radius, format: fixed(2) },
-  { type: 'range', key: 'ao_intensity', label: 'Occlusion strength', min: 0, max: 2, step: 0.05, value: look.ao_intensity, format: fixed(2) },
+  { type: 'range', key: 'softness', label: 'Softness', min: 0, max: 20, step: 0.5, value: look.softness, format: decimals(1) },
+  { type: 'range', key: 'ao_radius', label: 'Occlusion radius', min: 0.02, max: 1, step: 0.01, value: look.ao_radius, format: decimals(2) },
+  { type: 'range', key: 'ao_intensity', label: 'Occlusion strength', min: 0, max: 2, step: 0.05, value: look.ao_intensity, format: decimals(2) },
   { type: 'group', label: 'Surfaces' },
-  { type: 'range', key: 'roughness', label: 'Roughness', min: 0, max: 1, step: 0.01, value: look.roughness, format: fixed(2) },
-  { type: 'range', key: 'metalness', label: 'Metalness', min: 0, max: 1, step: 0.01, value: look.metalness, format: fixed(2) },
+  { type: 'range', key: 'roughness', label: 'Roughness', min: 0, max: 1, step: 0.01, value: look.roughness, format: decimals(2) },
+  { type: 'range', key: 'metalness', label: 'Metalness', min: 0, max: 1, step: 0.01, value: look.metalness, format: decimals(2) },
   { type: 'group', label: 'Scene' },
   { type: 'switches', items: [{ key: 'ground', label: 'Ground', value: look.ground }, { key: 'label', label: 'Label', value: look.label }] },
   { type: 'range', key: 'haze_near', label: 'Haze from', min: 0, max: 200, step: 1, value: look.haze_near, format: v => `${v} m` },
@@ -317,22 +391,23 @@ const controlsPanel = panel(document.getElementById('panel'), [
   ] },
 ], apply, { vertical: true });
 
-let player = null;
-player = scrubber(document.getElementById('playback'), {
+if (playback) player = scrubber(playback, {
   count: info.frames, rate: () => info.fps * state.speed, format: i => `${(i / info.fps).toFixed(2)} s`, onInput: show,
 });
 controls.addEventListener('change', () => (dirty = true));
 new ResizeObserver(resize).observe(stage);
-apply(controlsPanel.state, 'reset');
+apply(controlsPanel?.state ?? look, 'reset');
 resize();
 renderer.setAnimationLoop(() => { if (dirty) { dirty = false; render(); } });
-if (info.frames > 1) player.play();
+if (player && info.frames > 1) player.play();
 
 window.viewer = {
   frames: info.frames,
   fps: info.fps,
   panel: controlsPanel,
-  show(frame) { player.stop(); player.set(frame); render(); },
+  show(i) { if (player) { player.stop(); player.set(i); } else show(i); render(); },
   png: () => picture().toDataURL('image/png'),
+  capture,
+  frame,
   ready: true,
 };
