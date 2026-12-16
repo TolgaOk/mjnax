@@ -21,7 +21,7 @@ import functools
 import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, final
 
 import chex
 import jax
@@ -157,6 +157,72 @@ class Data[N]:
     native: N
 
 
+@final
+@jax.tree_util.register_dataclass
+@dataclasses.dataclass(frozen=True, eq=False)
+class Snapshot[N]:
+    """State that ``where`` restarts a world from, without the buffers a step recomputes.
+
+    It holds the fields of :class:`Data`, with the same names and shapes, and the
+    backend's other integration buffers. Unlike :class:`Data`, it cannot be stepped, and
+    it holds only arrays of one world.
+
+    Type parameters:
+        N: Integration buffers of the backend outside the fields of :class:`Data`.
+
+    Attributes:
+        native: Integration buffers of the backend outside the fields of :class:`Data`.
+    """
+
+    qpos: jax.Array
+    qvel: jax.Array
+    act: jax.Array
+    ctrl: jax.Array
+    time: jax.Array
+    mocap_pos: jax.Array
+    mocap_quat: jax.Array
+    xpos: jax.Array
+    xmat: jax.Array
+    xipos: jax.Array
+    xanchor: jax.Array
+    geom_xpos: jax.Array
+    geom_xmat: jax.Array
+    site_xpos: jax.Array
+    site_xmat: jax.Array
+    subtree_com: jax.Array
+    cinert: jax.Array
+    cvel: jax.Array
+    cfrc_ext: jax.Array
+    qfrc_actuator: jax.Array
+    qfrc_constraint: jax.Array
+    sensordata: jax.Array
+    native: N
+
+
+@jax.tree_util.register_dataclass
+@dataclasses.dataclass(frozen=True, eq=False)
+class MjxIntegration:
+    """Integration buffers of MJX data outside the fields of :class:`Data`.
+
+    Attributes:
+        history: Delay buffers of actuators and sensors.
+        userdata: User data.
+        plugin_state: Plugin states.
+        qacc_warmstart: Accelerations that warm-start the constraint solver ``(nv,)``.
+        qfrc_applied: Applied generalized forces ``(nv,)``.
+        xfrc_applied: Applied Cartesian forces and torques ``(nbody, 6)``.
+        eq_active: Whether each equality constraint is active ``(neq,)``.
+    """
+
+    history: jax.Array
+    userdata: jax.Array
+    plugin_state: jax.Array
+    qacc_warmstart: jax.Array
+    qfrc_applied: jax.Array
+    xfrc_applied: jax.Array
+    eq_active: jax.Array
+
+
 #: Specification of every model that ``compile_model`` compiled, for ``spec_of``.
 _SPECS: weakref.WeakKeyDictionary[structs.MjModel, specs.MjSpec] = weakref.WeakKeyDictionary()
 
@@ -269,19 +335,34 @@ def _state(
     return {name: value for name, value in state.items() if value is not None}
 
 
-def _mjx_where(done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
+def _mjx_snapshot(data: Data[mjx.Data]) -> Snapshot[MjxIntegration]:
+    """The fields of ``data`` and the integration buffers of MJX outside them."""
+    native = data.native
+    rest = {f.name: getattr(native, f.name) for f in dataclasses.fields(MjxIntegration)}
+    fields = {name: getattr(data, name) for name in STATE + DERIVED}
+    return Snapshot(**fields, native=MjxIntegration(**rest))
+
+
+def _mjx_where(
+    done: jax.Array,
+    fresh: Data[mjx.Data] | Snapshot[MjxIntegration],
+    data: Data[mjx.Data],
+) -> Data[mjx.Data]:
     """Select the integration state and the view fields of ``fresh`` if ``done``.
 
     The other buffers keep the values of ``data``; the next step recomputes them before
     reading them, so stepping continues exactly as from ``fresh``.
     """
-    native, new = data.native, fresh.native
+    if isinstance(fresh, Data):
+        fresh = _mjx_snapshot(fresh)
+    native = data.native
     public = native.__dataclass_fields__
-    names = dict.fromkeys(INTEGRATION + STATE + DERIVED)
-    outer = {n: jnp.where(done, getattr(new, n), getattr(native, n)) for n in names if n in public}
+    rest = {f.name: getattr(fresh.native, f.name) for f in dataclasses.fields(MjxIntegration)}
+    values = {name: getattr(fresh, name) for name in STATE + DERIVED} | rest
+    outer = {n: jnp.where(done, v, getattr(native, n)) for n, v in values.items() if n in public}
     inner = {
-        n: jnp.where(done, getattr(new._impl, n), getattr(native._impl, n))
-        for n in names
+        n: jnp.where(done, v, getattr(native._impl, n))
+        for n, v in values.items()
         if n not in public
     }
     return _mjx_view(native.replace(**outer, _impl=native._impl.replace(**inner)))
@@ -311,6 +392,7 @@ class Mjx:
         step: Advance a number of physics steps under constant control.
         replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
+        snapshot: Keep the state that ``where`` restarts a world from.
     """
 
     solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
@@ -362,13 +444,22 @@ class Mjx:
         """
         return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
 
-    def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
+    def where(
+        self,
+        done: jax.Array,
+        fresh: Data[mjx.Data] | Snapshot[MjxIntegration],
+        data: Data[mjx.Data],
+    ) -> Data[mjx.Data]:
         """Take ``fresh`` if the scalar ``done`` is true, else ``data``.
 
         Selects the integration state and the view fields; scratch buffers that the next
         step recomputes are not copied.
         """
         return _mjx_where(done, fresh, data)
+
+    def snapshot(self, data: Data[mjx.Data]) -> Snapshot[MjxIntegration]:
+        """The state that ``where`` restarts a world from, without scratch buffers."""
+        return _mjx_snapshot(data)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -395,6 +486,7 @@ class MjxWarp:
         step: Advance a number of physics steps under constant control.
         replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
+        snapshot: Keep the state that ``where`` restarts a world from.
     """
 
     solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
@@ -457,13 +549,22 @@ class MjxWarp:
         """
         return _mjx_replace(data, _state(time, mocap_pos, mocap_quat))
 
-    def where(self, done: jax.Array, fresh: Data[mjx.Data], data: Data[mjx.Data]) -> Data[mjx.Data]:
+    def where(
+        self,
+        done: jax.Array,
+        fresh: Data[mjx.Data] | Snapshot[MjxIntegration],
+        data: Data[mjx.Data],
+    ) -> Data[mjx.Data]:
         """Take ``fresh`` if the scalar ``done`` is true, else ``data``, keeping shared buffers.
 
         Selects the integration state and the view fields; scratch buffers that the next
         step recomputes are not copied.
         """
         return _mjx_where(done, fresh, data)
+
+    def snapshot(self, data: Data[mjx.Data]) -> Snapshot[MjxIntegration]:
+        """The state that ``where`` restarts a world from, without scratch buffers."""
+        return _mjx_snapshot(data)
 
 
 def _device_to_bits(value: chex.Array, dtype: np.dtype) -> jax.Array:
@@ -520,6 +621,7 @@ class Mujoco:
         step: Advance a number of physics steps under constant control.
         replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
+        snapshot: Keep the state that ``where`` restarts a world from.
 
     Raises:
         ValueError: If the engine compiles a constant that tasks read differently.
@@ -582,10 +684,24 @@ class Mujoco:
         )
 
     def where(
-        self, done: jax.Array, fresh: Data[jax.Array], data: Data[jax.Array]
+        self,
+        done: jax.Array,
+        fresh: Data[jax.Array] | Snapshot[jax.Array],
+        data: Data[jax.Array],
     ) -> Data[jax.Array]:
         """Take ``fresh`` if the scalar ``done`` is true, else ``data``."""
-        return jax.tree.map(lambda f, d: jnp.where(done, f, d), fresh, data)
+        if isinstance(fresh, Data):
+            fresh = self.snapshot(fresh)
+        fields = {
+            name: jnp.where(done, getattr(fresh, name), getattr(data, name))
+            for name in STATE + DERIVED
+        }
+        return Data(**fields, native=jnp.where(done, fresh.native, data.native))
+
+    def snapshot(self, data: Data[jax.Array]) -> Snapshot[jax.Array]:
+        """The state that ``where`` restarts a world from: the fields and the warm start."""
+        fields = {name: getattr(data, name) for name in STATE + DERIVED}
+        return Snapshot(**fields, native=data.native)
 
     def _call(self, host: Callable[..., Data[np.ndarray]], *args: chex.Array) -> Data[jax.Array]:
         """Run ``host`` on float ``args`` as a callback at JAX's default precision.

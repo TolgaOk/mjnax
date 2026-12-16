@@ -149,6 +149,37 @@ def test_where_rejects_a_cached_state_mixed_with_an_uncached_one():
         cached.where(jnp.bool_(False), state, uncached)
 
 
+def test_integration_state_is_the_view_state_and_the_mjx_buffers():
+    rest = {f.name for f in dataclasses.fields(physics.MjxIntegration)}
+    assert set(physics.INTEGRATION) == set(physics.STATE) | rest
+
+
+@pytest.mark.parametrize(("name", "backend"), CASES)
+def test_cached_state_keeps_a_snapshot_without_scratch_buffers(name, backend):
+    env = make(name, backend, "cached")
+    state = jax.jit(env.init)(jax.random.key(3))
+    assert isinstance(state.first, physics.Snapshot)
+    np.testing.assert_array_equal(state.first.qpos, state.data.qpos)
+    if backend is not physics.Mujoco:
+        assert len(jax.tree.leaves(state.first)) < len(jax.tree.leaves(state.data.native)) / 2
+
+
+@pytest.mark.parametrize(("name", "backend"), CASES)
+def test_where_selects_cached_snapshots_per_world(name, backend):
+    env = make(name, backend, "cached")
+    init = jax.jit(jax.vmap(env.init))
+    a = init(jax.random.split(jax.random.key(4), WORLDS))
+    b = init(jax.random.split(jax.random.key(5), WORLDS))
+    done = jnp.arange(WORLDS) % 2 == 0
+    out = jax.jit(jax.vmap(env.where))(done, a, b)
+    assert a.first is not None and b.first is not None and out.first is not None
+    for chosen, x, y in zip(
+        jax.tree.leaves(out.first), jax.tree.leaves(a.first), jax.tree.leaves(b.first), strict=True
+    ):
+        expected = jnp.where(done.reshape(-1, *[1] * (x.ndim - 1)), x, y)
+        np.testing.assert_array_equal(chosen, expected)
+
+
 def test_unknown_autoreset_is_rejected():
     env = mjnax.env.make("gymnasium/Hopper-v5")
     with pytest.raises(ValueError, match="autoreset"):
@@ -176,6 +207,9 @@ class FullWhere:
 
     def where(self, done: jax.Array, fresh: Any, data: Any) -> Any:
         return physics._mjx_view(data.native.where(done, fresh.native))
+
+    def snapshot(self, data: Any) -> Any:
+        return data
 
 
 @pytest.mark.parametrize("autoreset", ["fresh", "cached"])
