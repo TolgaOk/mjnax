@@ -1,0 +1,20 @@
+"""Render clip bundles of MuJoCo scenes and motion as web pages.
+
+A bundle is a directory written by a producer, such as ``scripts/clips.py``:
+
+- ``scene.xml``: the MJCF model to draw, with the camera to watch through;
+- ``motion.parquet``: one row per recorded state, with ``time`` and ``qpos`` and, for
+  models with mocap bodies, ``mocap_pos`` and ``mocap_quat``, each a fixed-size list;
+- ``meta.json``: ``version`` (1), ``camera`` (the camera's name), and optionally
+  ``label`` (text to show with the clip), along with the producer's own fields.
+
+``mjweb`` writes each bundle as a self-contained web page that plays its motion in
+three.js, with a panel of visual properties; pages save PNGs, GIFs and MP4s themselves.
+"""
+
+from mjweb.bundle import Bundle
+from mjweb.html import Html, Look, page
+from mjweb.motion import Frames
+from mjweb.scene import Item, Mesh, Scene, Tendon
+
+__all__ = ["Bundle", "Frames", "Html", "Item", "Look", "Mesh", "Scene", "Tendon", "page"]
