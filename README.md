@@ -10,20 +10,21 @@ Supports `cpu-mujoco`, [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html), 
 
 
 <p align="center">
-<img src="docs/clips/minari_humanoid-expert-v0.gif" width="24%" alt="minari/humanoid-expert-v0">
-<img src="docs/clips/d4rl_ant-expert-v2.gif" width="24%" alt="d4rl/ant-expert-v2">
-<img src="docs/clips/playground_FingerTurnHard.gif" width="24%" alt="playground/FingerTurnHard">
-<img src="docs/clips/gymnasium_InvertedDoublePendulum-v5.gif" width="24%" alt="gymnasium/InvertedDoublePendulum-v5">
+<img src="docs/clips/minari_humanoid-expert-v0.gif" width="240" alt="minari/humanoid-expert-v0">
+<img src="docs/clips/minari_pusher-expert-v0.gif" width="240" alt="minari/pusher-expert-v0">
+<img src="docs/clips/minari_hopper-expert-v0.gif" width="240" alt="minari/hopper-expert-v0">
 <br>
-<img src="docs/clips/minari_pusher-expert-v0.gif" width="24%" alt="minari/pusher-expert-v0">
-<img src="docs/clips/d4rl_halfcheetah-expert-v2.gif" width="24%" alt="d4rl/halfcheetah-expert-v2">
-<img src="docs/clips/playground_BallInCup.gif" width="24%" alt="playground/BallInCup">
-<img src="docs/clips/gymnasium_Swimmer-v5.gif" width="24%" alt="gymnasium/Swimmer-v5">
+<img src="docs/clips/d4rl_ant-expert-v2.gif" width="240" alt="d4rl/ant-expert-v2">
+<img src="docs/clips/d4rl_halfcheetah-expert-v2.gif" width="240" alt="d4rl/halfcheetah-expert-v2">
+<img src="docs/clips/d4rl_walker2d-expert-v2.gif" width="240" alt="d4rl/walker2d-expert-v2">
 <br>
-<img src="docs/clips/minari_hopper-expert-v0.gif" width="24%" alt="minari/hopper-expert-v0">
-<img src="docs/clips/d4rl_walker2d-expert-v2.gif" width="24%" alt="d4rl/walker2d-expert-v2">
-<img src="docs/clips/playground_FishSwim.gif" width="24%" alt="playground/FishSwim">
-<img src="docs/clips/gymnasium_HumanoidStandup-v5.gif" width="24%" alt="gymnasium/HumanoidStandup-v5">
+<img src="docs/clips/playground_FingerTurnHard.gif" width="240" alt="playground/FingerTurnHard">
+<img src="docs/clips/playground_BallInCup.gif" width="240" alt="playground/BallInCup">
+<img src="docs/clips/playground_FishSwim.gif" width="240" alt="playground/FishSwim">
+<br>
+<img src="docs/clips/gymnasium_InvertedDoublePendulum-v5.gif" width="240" alt="gymnasium/InvertedDoublePendulum-v5">
+<img src="docs/clips/gymnasium_Swimmer-v5.gif" width="240" alt="gymnasium/Swimmer-v5">
+<img src="docs/clips/gymnasium_HumanoidStandup-v5.gif" width="240" alt="gymnasium/HumanoidStandup-v5">
 </p>
 
 
