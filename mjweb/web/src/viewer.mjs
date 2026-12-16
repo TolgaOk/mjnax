@@ -84,6 +84,7 @@ const host = document.getElementById('panel');
 const controls = panel(host, spec(start, buttons), apply, { vertical: true });
 host.append(status);
 
+motion.view(view.camera, 0);
 player = scrubber(document.getElementById('playback'), {
   count: scene.frames,
   rate: () => scene.fps * look.speed,
