@@ -14,8 +14,12 @@ from jax import custom_batching
 from mujoco import _structs as structs
 
 
-class Physics[Data](Protocol):
-    """Physics backend consumed by ``Env`` and tasks."""
+class Physics[Data, Snapshot = Any](Protocol):
+    """Physics backend consumed by ``Env`` and tasks.
+
+    A snapshot keeps what ``where`` needs to restart a world, as a pytree of arrays of
+    that world only.
+    """
 
     @property
     def mj_model(self) -> structs.MjModel: ...
@@ -30,7 +34,8 @@ class Physics[Data](Protocol):
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
     ) -> Data: ...
-    def where(self, done: jax.Array, fresh: Data, data: Data, /) -> Data: ...
+    def where(self, done: jax.Array, fresh: Data | Snapshot, data: Data, /) -> Data: ...
+    def snapshot(self, data: Data, /) -> Snapshot: ...
 
 
 class Backend[Data](Protocol):
@@ -128,7 +133,8 @@ class Env[Data, Obs, Act]:
         physics.init(qpos, qvel) -> data
         physics.step(data, control, nstep) -> data
         physics.replace(data, *, time, mocap_pos, mocap_quat) -> data
-        physics.where(done, fresh, data) -> data
+        physics.where(done, fresh_data_or_snapshot, data) -> data
+        physics.snapshot(data) -> snapshot
         task.frame_skip
         task.reset(key, physics) -> data
         task.ctrl(action) -> control
@@ -164,20 +170,21 @@ class Env[Data, Obs, Act]:
             raise ValueError(f"Unknown autoreset {self.autoreset!r}; use off, fresh, or cached")
 
     @dataclass
-    class State[D]:
+    class State[D, S = Any]:
         """State of one world.
 
         Attributes:
             data: Physics data.
             t: Steps taken in the current episode; counted only with autoreset.
             done: Whether the last step ended the episode; tracked only with autoreset.
-            first: Data the world restarts from with ``autoreset="cached"``, else ``None``.
+            first: Snapshot the world restarts from with ``autoreset="cached"``, else
+                ``None``.
         """
 
         data: D
         t: jax.Array = dataclasses.field(default_factory=lambda: jnp.int32(0))
         done: jax.Array = dataclasses.field(default_factory=lambda: jnp.bool_(False))
-        first: D | None = None
+        first: S | None = None
 
     def init(self, key: jax.Array) -> Env.State[Data]:
         """Create the state of one world at a reset."""
@@ -195,6 +202,11 @@ class Env[Data, Obs, Act]:
         self, key: jax.Array, state: Env.State[Data], act: Act
     ) -> tuple[Obs, Env.State[Data], jax.Array, jax.Array, jax.Array]:
         """Advance one control step under an action matching ``spec.act``.
+
+        Step inside ``jax.lax.scan``, or ``jax.jit`` the step with the state donated
+        (``donate_argnums=1``) when calling it from a Python loop. On ``MjxWarp``, Warp
+        replays a recorded graph only while the state's buffers keep their addresses;
+        without donation, it records the graph again on almost every call.
 
         Returns:
             The observation after the step, the next state, the reward, whether the
@@ -253,7 +265,7 @@ class Env[Data, Obs, Act]:
             raise ValueError("where needs both states with a cached first state, or neither")
         first = None
         if state.first is not None and reset_state.first is not None:
-            first = self.physics.where(done, reset_state.first, state.first)
+            first = jax.tree.map(lambda a, b: jnp.where(done, a, b), reset_state.first, state.first)
         return self.State(
             data=self.physics.where(done, reset_state.data, state.data),
             t=jnp.where(done, reset_state.t, state.t),
@@ -265,12 +277,14 @@ class Env[Data, Obs, Act]:
         """Read the current observation."""
         return self.task.obs(state.data)
 
-    def _first(self, data: Data) -> Data | None:
-        """Copy of ``data`` to restart from with ``autoreset="cached"``, else ``None``.
+    def _first(self, data: Data) -> Any:
+        """Snapshot of ``data`` to restart from with ``autoreset="cached"``, else ``None``.
 
         A copy, so that donating the state never donates one buffer twice.
         """
-        return jax.tree.map(jnp.copy, data) if self.autoreset == "cached" else None
+        if self.autoreset != "cached":
+            return None
+        return jax.tree.map(jnp.copy, self.physics.snapshot(data))
 
     def _reset_done(self, key: jax.Array, done: jax.Array, data: Data) -> Data:
         """Replace ``data`` by a fresh reset if ``done``.
