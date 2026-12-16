@@ -302,6 +302,18 @@ def test_warp_allocates_requested_buffers():
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_one_ctrl_steps_a_batch_of_worlds(backend):
+    phys = backend(physics.load(ASSET))
+    qpos = jnp.linspace(0.0, 1.0, 3)[:, None]
+    data = jax.vmap(phys.init)(qpos, jnp.zeros((3, 1)))
+    step = jax.jit(jax.vmap(phys.step, in_axes=(0, None, None)), static_argnums=2)
+    stepped = step(data, jnp.ones(1), 2)
+    np.testing.assert_array_equal(stepped.ctrl, jnp.ones((3, 1), stepped.ctrl.dtype))
+    single = jax.jit(phys.step, static_argnums=2)(phys.init(qpos[1], jnp.zeros(1)), jnp.ones(1), 2)
+    np.testing.assert_array_equal(stepped.qpos[1], single.qpos)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_donating_data_keeps_its_inputs_and_init_usable(backend):
     phys = backend(structs.MjModel.from_xml_string(CONTACT_XML))
     qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)

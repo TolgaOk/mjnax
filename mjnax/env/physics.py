@@ -244,8 +244,13 @@ def _check_solver(mj_model: structs.MjModel, backend: Any) -> None:
 
 
 def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) -> mjx.Data:
-    """Hold ``ctrl`` for ``nstep`` MJX steps."""
-    native = native.replace(ctrl=jnp.asarray(ctrl, native.ctrl.dtype))
+    """Hold ``ctrl`` for ``nstep`` MJX steps.
+
+    Writes ``ctrl`` into the buffer of ``native`` rather than replacing it, so that a
+    donated buffer keeps its address and Warp reuses its recorded graph.
+    """
+    ctrl = jnp.asarray(ctrl, native.ctrl.dtype)
+    native = native.replace(ctrl=jax.lax.dynamic_update_slice(native.ctrl, ctrl, (0,)))
     return jax.lax.fori_loop(0, nstep, lambda _, d: mjx.step(model, d), native)
 
 
