@@ -77,9 +77,19 @@ def test_engine_reproduces_mujoco_py(case):
 @pytest.mark.parametrize("version", [v for v in SHIPPED if v.startswith("3.")])
 @pytest.mark.parametrize("name", ["gymnasium/Humanoid-v5", "gymnasium/HumanoidStandup-v5"])
 def test_engine_compiles_the_masses_tasks_read(name, version):
-    phys = cast(physics.Mujoco, mjnax.env.make(name, engine=version).physics)
-    assert phys.engine is not None
-    np.testing.assert_array_equal(phys.mj_model.body_mass, phys.engine.model.body_mass)
+    """Releases may round compiled masses by one ulp. Tasks read the installed compile, so
+    the center of mass, and with it Humanoid's reward (``1.25 * dx / 0.015``), moves by
+    under ``1e-12``."""
+    with jax.enable_x64(True):
+        phys = cast(physics.Mujoco, mjnax.env.make(name, engine=version).physics)
+        assert phys.engine is not None
+        installed, engine = phys.mj_model.body_mass, phys.engine.model.body_mass
+        np.testing.assert_array_max_ulp(installed, engine, maxulp=1)
+        data = phys.init(jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv))
+        xipos = np.asarray(data.xipos)
+        np.testing.assert_allclose(
+            installed @ xipos / installed.sum(), engine @ xipos / engine.sum(), rtol=0, atol=1e-15
+        )
 
 
 def test_engine_steps_batches_like_single_worlds():

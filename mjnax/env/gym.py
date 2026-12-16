@@ -15,6 +15,10 @@ to floating-point rounding:
 - The margin of a contact is the larger of the two geom margins, as before MuJoCo
   3.5.0, by halving the geom margins, which are equal within each model.
 
+MuJoCo 4.0 made RK4 fourth order for the orientations of free and ball joints, which
+cannot be undone, so from MuJoCo 4.0 on Ant, which integrates its free torso with RK4,
+requires ``engine="2.1.0"``.
+
 With ``engine="2.1.0"``, the tasks step MuJoCo 2.1.0 itself on gym 0.23.1's original
 models instead, which reproduces mujoco-py bit for bit; the converted models still
 provide the constants the tasks read.
@@ -47,6 +51,8 @@ from mjnax.env.env import Backend, Box, Env, Physics, Spec, Task
 _ASSETS = Path(__file__).parents[1] / "assets" / "gym"
 #: MuJoCo releases the tasks can step, with the models they compile.
 ENGINES = {"2.1.0": _ASSETS / "original"}
+#: Installed MuJoCo release as ``major * 1_000_000 + minor * 1_000 + patch``.
+_MUJOCO = functions.mj_version()
 
 type Data = physics.Data[Any]
 type GymEnv = Env[Data, jax.Array, jax.Array]
@@ -175,8 +181,33 @@ def _physics(task: Any) -> Physics[Data]:
     return physics.create(task.backend, task.mj_model, engine=engine)
 
 
+def _check_integrator(name: str, phys: Physics[Data]) -> None:
+    """Require MuJoCo 2.1.0 for RK4 on free or ball joints from MuJoCo 4.0 on.
+
+    MuJoCo 4.0 made RK4 fourth order for the orientations of free and ball joints, which
+    the loader cannot undo.
+
+    Raises:
+        ValueError: If such a model is not stepped on the MuJoCo 2.1.0 engine.
+    """
+    mj_model = phys.mj_model
+    rotates = np.isin(mj_model.jnt_type, (enums.mjtJoint.mjJNT_FREE, enums.mjtJoint.mjJNT_BALL))
+    stepped = isinstance(phys, physics.Mujoco) and phys.engine is not None
+    rk4 = mj_model.opt.integrator == enums.mjtIntegrator.mjINT_RK4
+    if _MUJOCO >= 4_000_000 and rk4 and rotates.any() and not stepped:
+        raise ValueError(
+            f"{name} integrates a free joint with RK4, which MuJoCo 4.0 changed: pass "
+            'engine="2.1.0" to step MuJoCo 2.1.0, or install MuJoCo before 4.0'
+        )
+
+
 def _env(name: str, task: Task[Data, jax.Array, jax.Array], phys: Physics[Data]) -> GymEnv:
-    """Compose a task with its physics, with gym's limit of 1000 steps per episode."""
+    """Compose a task with its physics, with gym's limit of 1000 steps per episode.
+
+    Raises:
+        ValueError: If the installed MuJoCo cannot step the model as MuJoCo 2.1.0 does.
+    """
+    _check_integrator(name, phys)
     mj_model = phys.mj_model
     obs = jax.eval_shape(
         lambda: task.obs(phys.init(jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv)))
@@ -404,7 +435,8 @@ class Ant:
     Attributes:
         backend: Physics backend constructor.
         engine: MuJoCo release to step on gym's original model; only ``"2.1.0"``, which
-            needs the ``engines`` extra and the ``Mujoco`` backend.
+            needs the ``engines`` extra and the ``Mujoco`` backend, and is required from
+            MuJoCo 4.0 on.
         frame_skip: Physics steps per control step.
     """
 
@@ -423,7 +455,8 @@ class Ant:
         """Compose the task with its backend.
 
         Raises:
-            ValueError: If the backend is not ``Mujoco``.
+            ValueError: If the backend is not ``Mujoco``, or MuJoCo 4.0 or later is
+                installed and the engine is not ``"2.1.0"``.
         """
         phys = _physics(self)
         if not isinstance(phys, physics.Mujoco):

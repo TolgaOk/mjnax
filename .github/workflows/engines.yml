@@ -34,10 +34,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Build
         run: uv run --no-project --python 3.13 python engines/build.py --platform "${{ matrix.platform }}" --out dist
-      - name: Test beside mujoco 3.15
+      - name: Test beside mujoco 4.1
         run: >
           uv run --no-project --isolated --python 3.13 --with "$(ls dist/*.whl)"
-          --with pytest==9.0.1 --with numpy==2.5.5 --with mujoco==3.15.0
+          --with pytest==9.0.1 --with numpy==2.5.5 --with mujoco==4.1.0
           pytest engines/tests -q -p no:cacheprovider
       - name: Test against the mujoco 3.1.6 bindings
         run: >

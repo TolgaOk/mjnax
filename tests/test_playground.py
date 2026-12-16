@@ -41,14 +41,17 @@ def _reference(name: str, impl: str) -> Any:
 def _assert_same_rollout(name: str, impl: str, backend: Any) -> None:
     """Reset from one key and step the same actions in both; compare bit for bit.
 
-    A ``backend`` of ``None`` keeps the task's default.
+    The reset returns data and observation from one jit, as Playground's does, since XLA
+    may round fused arithmetic differently across programs. A ``backend`` of ``None`` keeps
+    the task's default.
     """
     reference = _reference(name, impl)
     overrides = {} if backend is None else {"backend": backend}
     env = mjnax.env.make(f"playground/{name}", **overrides)
     key = jax.random.PRNGKey(3)
-    theirs, ours = jax.jit(reference.reset)(key), jax.jit(env.init)(key)
-    np.testing.assert_array_equal(env.obs(ours), theirs.obs)
+    theirs = jax.jit(reference.reset)(key)
+    ours, obs = jax.jit(lambda k: (data := env.init(k), env.obs(data)))(key)
+    np.testing.assert_array_equal(obs, theirs.obs)
     acts = jax.random.uniform(key, (STEPS, reference.action_size), minval=-1, maxval=1)
     their_step, our_step = jax.jit(reference.step), jax.jit(env.step)
     for act in acts:
