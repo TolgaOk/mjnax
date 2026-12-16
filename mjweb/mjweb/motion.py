@@ -8,7 +8,7 @@ import numpy as np
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 
-from mjnax_render.bundle import Bundle
+from mjweb.bundle import Bundle
 
 
 def _nlerp(start: np.ndarray, stop: np.ndarray, alpha: np.ndarray) -> np.ndarray:

@@ -5,10 +5,11 @@ import io
 
 import numpy as np
 import pytest
-from mjnax_render import Bundle, Frames, Scene
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 from PIL import Image
+
+from mjweb import Bundle, Frames, Scene
 
 
 @pytest.fixture

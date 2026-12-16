@@ -12,9 +12,9 @@ A bundle is a directory written by a producer, such as ``scripts/clips.py``:
 three.js, with a panel of visual properties; pages save PNGs, GIFs and MP4s themselves.
 """
 
-from mjnax_render.bundle import Bundle
-from mjnax_render.html import Html, Look, page
-from mjnax_render.motion import Frames
-from mjnax_render.scene import Item, Mesh, Scene, Tendon
+from mjweb.bundle import Bundle
+from mjweb.html import Html, Look, page
+from mjweb.motion import Frames
+from mjweb.scene import Item, Mesh, Scene, Tendon
 
 __all__ = ["Bundle", "Frames", "Html", "Item", "Look", "Mesh", "Scene", "Tendon", "page"]

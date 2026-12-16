@@ -2,7 +2,7 @@
 
 import tyro
 
-from mjnax_render.html import Html
+from mjweb.html import Html
 
 
 def main() -> None:

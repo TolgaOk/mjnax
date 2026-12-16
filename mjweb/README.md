@@ -1,7 +1,7 @@
 # mjweb
 
 Render clip bundles of MuJoCo scenes and motion as web pages, which save GIFs and MP4s, with
-the `mjweb` command of the Python package `mjnax-render` (`import mjnax_render`).
+the `mjweb` command and Python package (`import mjweb`).
 
 A bundle is a directory written by a producer, such as `scripts/clips.py` of mjnax:
 
@@ -56,7 +56,7 @@ occlusion's noise is seeded, so the same page and look give the same frames.
 
 ## The viewer
 
-The page's code lives in `web/` and is built into `src/mjnax_render/web/`:
+The page's code lives in `web/` and is built into `mjweb/web/`:
 
 ```sh
 cd web

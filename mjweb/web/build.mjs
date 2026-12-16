@@ -3,7 +3,7 @@ import * as esbuild from 'esbuild';
 
 await esbuild.build({
   entryPoints: { viewer: 'src/viewer.mjs' },
-  outdir: '../src/mjnax_render/web',
+  outdir: '../mjweb/web',
   bundle: true,
   minify: true,
   format: 'esm',

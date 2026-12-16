@@ -4,8 +4,9 @@ import json
 
 import numpy as np
 import pytest
-from mjnax_render import Bundle, Frames
 from mujoco import _structs as structs
+
+from mjweb import Bundle, Frames
 
 
 def _model(bundle: Bundle) -> structs.MjModel:

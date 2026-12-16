@@ -16,8 +16,8 @@ from mujoco import _specs as specs
 from mujoco import _structs as structs
 from PIL import Image
 
-from mjnax_render.bundle import Bundle
-from mjnax_render.motion import Frames
+from mjweb.bundle import Bundle
+from mjweb.motion import Frames
 
 SHAPES = {
     int(enums.mjtGeom.mjGEOM_PLANE): "plane",

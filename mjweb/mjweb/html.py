@@ -15,8 +15,8 @@ from typing import Literal
 
 import tyro
 
-from mjnax_render.bundle import Bundle
-from mjnax_render.scene import Scene
+from mjweb.bundle import Bundle
+from mjweb.scene import Scene
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,7 +93,7 @@ def page(scene: Scene, look: Look = Look(), texture_size: int = 2048, quality: i
         quality: WebP quality of lossy textures.
     """
     description, data = scene.pack(texture_size=texture_size, quality=quality)
-    web = resources.files("mjnax_render") / "web"
+    web = resources.files("mjweb") / "web"
     parts = {
         "TITLE": html.escape(scene.label or scene.name),
         "STYLE": web.joinpath("viewer.css").read_text(),

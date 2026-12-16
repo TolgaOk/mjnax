@@ -9,8 +9,9 @@ import sys
 
 import pytest
 from conftest import write_bundle
-from mjnax_render import Bundle, Html, Look, Scene, page
-from mjnax_render.cli import main
+from mjweb.cli import main
+
+from mjweb import Bundle, Html, Look, Scene, page
 
 
 def _block(text: str, name: str) -> str:
