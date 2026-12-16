@@ -13,5 +13,6 @@ Rendering samples the motion at the video's frame times and poses the model at e
 
 from mjnax_render.bundle import Bundle
 from mjnax_render.motion import Frames
+from mjnax_render.scene import Item, Mesh, Scene
 
-__all__ = ["Bundle", "Frames"]
+__all__ = ["Bundle", "Frames", "Item", "Mesh", "Scene"]

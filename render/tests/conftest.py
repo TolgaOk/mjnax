@@ -1,4 +1,8 @@
-"""A small bundle: a free body with a hinged arm, a mocap target, and an infinite floor."""
+"""A small bundle: a free body with a hinged arm, a mocap target, and an infinite floor.
+
+The floor has a checker texture and the arm a textured mesh; a site and a collision geom are
+hidden, and the target overrides its material's colour.
+"""
 
 import json
 from pathlib import Path
@@ -10,20 +14,39 @@ import pytest
 
 SCENE = """
 <mujoco>
+  <visual>
+    <rgba haze="0.6 0.7 0.8 1"/>
+  </visual>
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.9 0.9 0.9" rgb2="0.7 0.7 0.7"
+             width="32" height="192"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.2 0.2 0.2" rgb2="0.6 0.6 0.6"
+             width="64" height="64"/>
+    <material name="grid" texture="grid" texuniform="true" texrepeat="4 4"/>
+    <material name="paint" texture="grid" rgba="1 0.9 0.8 1"/>
+    <mesh name="wedge" vertex="0 0 0  0.2 0 0  0 0.2 0  0 0 0.2"
+          texcoord="0 0  1 0  0 1  1 1" face="0 2 1  0 1 3  0 3 2  1 2 3"/>
+  </asset>
   <worldbody>
     <light pos="0 0 3" dir="0 0 -1"/>
-    <geom name="floor" type="plane" size="0 0 0.1" rgba="0.8 0.8 0.8 1"/>
+    <geom name="floor" type="plane" size="0 0 0.1" material="grid"/>
     <camera name="view" pos="0 -3 1.5" xyaxes="1 0 0 0 0.45 0.9"/>
     <body name="torso" pos="0 0 0.5">
       <freejoint/>
-      <geom type="box" size="0.2 0.1 0.1" rgba="0.8 0.3 0.2 1"/>
+      <geom name="chest" type="box" size="0.2 0.1 0.1" rgba="0.8 0.3 0.2 1"/>
+      <geom name="collider" type="sphere" size="0.3" group="3"/>
+      <site name="hidden" size="0.02" group="4"/>
       <body name="arm">
         <joint name="hinge" axis="0 1 0"/>
-        <geom type="capsule" fromto="0 0 0 0.4 0 0" size="0.04" rgba="0.2 0.4 0.6 1"/>
+        <geom name="bone" type="capsule" fromto="0 0 0 0.4 0 0" size="0.04" rgba="0.2 0.4 0.6 1"/>
+        <geom name="hand" type="mesh" mesh="wedge" pos="0.4 0 0" material="paint"
+              contype="0" conaffinity="0"/>
+        <site name="tip" pos="0.4 0 0.1" size="0.02" rgba="1 1 0 1"/>
       </body>
     </body>
     <body name="target" mocap="true" pos="1 0 0.2">
-      <geom type="sphere" size="0.08" contype="0" conaffinity="0" rgba="0.3 0.7 0.5 1"/>
+      <geom name="goal" type="sphere" size="0.08" contype="0" conaffinity="0" material="paint"
+            rgba="0.3 0.7 0.5 1"/>
     </body>
   </worldbody>
 </mujoco>
