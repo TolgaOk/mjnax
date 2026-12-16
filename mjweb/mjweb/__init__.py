@@ -8,7 +8,7 @@ A bundle is a directory written by a producer, such as ``scripts/clips.py``:
 - ``meta.json``: ``version`` (1), ``camera`` (the camera's name), and optionally
   ``label`` (text to show with the clip), along with the producer's own fields.
 
-``mjweb html`` writes each bundle as a self-contained web page that plays its motion in
+``mjweb`` writes each bundle as a self-contained web page that plays its motion in
 three.js, with a panel of visual properties; pages save PNGs, GIFs and MP4s themselves.
 """
 

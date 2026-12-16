@@ -2,7 +2,7 @@
   "name": "mjweb-viewer",
   "private": true,
   "type": "module",
-  "description": "Source of the page that mjweb html writes; built into ../mjweb/web.",
+  "description": "Source of the page that mjweb writes; built into ../mjweb/web.",
   "scripts": {
     "build": "node build.mjs",
     "check": "node check.mjs"

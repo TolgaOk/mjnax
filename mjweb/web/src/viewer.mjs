@@ -1,5 +1,5 @@
 /**
- * The page that mjweb html writes: a bundle's scene in three.js, its motion, and a panel of
+ * The page that mjweb writes: a bundle's scene in three.js, its motion, and a panel of
  * visual properties. The page holds three JSON or base64 blocks: #scene (what to draw), #look
  * (where the panel starts) and #data (gzip of the arrays #scene refers to). The page saves
  * PNGs, GIFs and MP4s itself: frames are drawn at exact times, between the stored ones if need

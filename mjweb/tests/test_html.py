@@ -82,6 +82,6 @@ def test_html_opens_pages_when_asked(tmp_path, bundle_path, monkeypatch):
 
 def test_command_writes_pages(tmp_path, bundle_path, monkeypatch):
     out = tmp_path / "pages"
-    monkeypatch.setattr(sys, "argv", ["mjweb", "html", str(bundle_path), "--out", str(out)])
+    monkeypatch.setattr(sys, "argv", ["mjweb", str(bundle_path), "--out", str(out)])
     main()
     assert (out / "clip.html").exists()

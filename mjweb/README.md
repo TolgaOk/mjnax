@@ -8,5 +8,5 @@
 
 ```bash
 uv run --group scripts python scripts/clips.py all --out dev/clips
-uv run --project mjweb mjweb html dev/clips/* --out pages --open
+uv run --project mjweb mjweb dev/clips/* --out pages --open
 ```

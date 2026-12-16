@@ -6,8 +6,5 @@ from mjweb.html import Html
 
 
 def main() -> None:
-    """Run a subcommand of ``mjweb``: ``html``."""
-    command = tyro.extras.subcommand_cli_from_dict(
-        {"html": Html}, prog="mjweb", description="Render clip bundles of MuJoCo scenes and motion."
-    )
-    command.run()
+    """Write bundles as web pages: ``mjweb BUNDLE... [--out pages] [--open] ...``."""
+    tyro.cli(Html, prog="mjweb").run()
