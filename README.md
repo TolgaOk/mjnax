@@ -6,7 +6,7 @@
 [![Version](https://img.shields.io/github/v/tag/TolgaOk/mjnax?label=version)](https://github.com/TolgaOk/mjnax/tags)
 
 A unified JAX interface for MuJoCo environments and offline RL datasets, built for exact parity with the original papers.
-Supports `cpu-mujoco`, [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html), and `mjx-warp` backends, with full compatibility for `jit`, `vmap`, and `scan` in all three backends.
+Supports `cpu-mujoco`, [`mjx`](https://mujoco.readthedocs.io/en/stable/mjx.html), and `mjx-warp` backends, with full compatibility for `jit`, `vmap`, and `scan` in all three backends.
 
 
 <p align="center">
@@ -26,12 +26,12 @@ Supports `cpu-mujoco`, [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html), 
 <img src="docs/clips/gymnasium_HumanoidStandup-v5.gif" width="120" alt="gymnasium/HumanoidStandup-v5">
 </p>
 
-`mjnax` comes with [mjweb](mjweb/README.md), a web renderer that gives all environments a unified look for human visualization, in the browser with [three.js](https://threejs.org).
+`mjnax` comes with [`mjweb`](mjweb/README.md), a *web renderer* that gives all environments a unified look for "human" visualization (GIFs above are rendered with `mjweb`).
 
 
 ## Quickstart
 
-Shared API across MuJoCo environments, including [Gymnasium](https://gymnasium.farama.org), [Gym](https://github.com/openai/gym), and [Playground](https://playground.mujoco.org):
+Shared [gymnax](https://github.com/RobertTLange/gymnax)-style API across MuJoCo environments, including [Gymnasium](https://gymnasium.farama.org), [Gym](https://github.com/openai/gym), and [Playground](https://playground.mujoco.org):
 
 ```python
 import mjnax.env
@@ -61,9 +61,11 @@ def step(carry, key):
     obs, state, reward, _, _ = env.step(key, state, policy(obs))
     return (obs, state), reward
 
+
 @jax.vmap
 def episode(keys):
     return jax.lax.scan(step, (init_obs, init_state), keys)
+
 
 _, rewards = jax.jit(episode)(keys)
 ```
@@ -82,3 +84,7 @@ cd mjnax
 uv sync --extra mjweb
 ```
 
+
+## Acknowledgements
+
+The environment API follows [gymnax](https://github.com/RobertTLange/gymnax).
