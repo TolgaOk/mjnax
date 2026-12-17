@@ -2,11 +2,11 @@
 
 [![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org)
 [![JAX](https://img.shields.io/badge/jax-0.12.1-orange)](https://github.com/jax-ml/jax)
-[![MuJoCo](https://img.shields.io/badge/mujoco-3.15.0-green)](https://github.com/google-deepmind/mujoco)
+[![MuJoCo](https://img.shields.io/badge/mujoco-4.1.0-green)](https://github.com/google-deepmind/mujoco)
 [![Version](https://img.shields.io/github/v/tag/TolgaOk/mjnax?label=version)](https://github.com/TolgaOk/mjnax/tags)
 
 A unified JAX interface for MuJoCo environments and offline RL datasets, built for exact parity with the original papers.
-Supports `cpu-mujoco`, [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html), and `mjx-warp` backends, with full compatibility for `jit`, `vmap`, and `scan` including on the CPU backend.
+Supports `cpu-mujoco`, [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html), and `mjx-warp` backends, with full compatibility for `jit`, `vmap`, and `scan` in all three backends.
 
 
 <p align="center">
@@ -29,15 +29,54 @@ Supports `cpu-mujoco`, [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html), 
 
 ## Quickstart
 
+Shared API across MuJoCo environments, including [Gymnasium](https://gymnasium.farama.org), [Gym](https://github.com/openai/gym), and [Playground](https://playground.mujoco.org):
+
 ```python
-import jax
-import jax.numpy as jnp
 import mjnax.env
+
+env = mjnax.env.make("gymnasium/Hopper-v5")
+state = env.init(key)
+
+init_obs, init_state = env.reset(key, state)
+obs, state, reward, term, trun = env.step(key, init_state, act)
+```
+
+Load a dataset from [D4RL](https://github.com/Farama-Foundation/D4RL) or [Minari](https://minari.farama.org) and build the *exact* environment it was recorded on:
+
+```python
+import mjnax.data
+
+dataset = mjnax.data.load("minari/hopper-expert-v0")
+obs, act, rew = dataset.data.obs, dataset.data.act, dataset.data.rew
+env = dataset.make()
+```
+
+Run many episodes in parallel via `vmap` as one compiled function, even on the `cpu-mujoco` backend:
+
+```python
+def step(carry, key):
+    obs, state = carry
+    obs, state, reward, _, _ = env.step(key, state, policy(obs))
+    return (obs, state), reward
+
+@jax.vmap
+def episode(keys):
+    return jax.lax.scan(step, (init_obs, init_state), keys)
+
+_, rewards = jax.jit(episode)(keys)
 ```
 
 
 ## Installation
 
 ```bash
+pip install "mjnax @ git+https://github.com/TolgaOk/mjnax.git"
+pip install "mjnax[engines,warp] @ git+https://github.com/TolgaOk/mjnax.git"
+```
+or
+```bash
+git clone https://github.com/TolgaOk/mjnax.git
+cd mjnax
+uv sync --extra mjweb
 ```
 
