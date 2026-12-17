@@ -195,6 +195,8 @@ class Clip:
         key_light: Whether to add the theme's key light, for a model without lights.
         out: Directory of the clips' directories.
         seconds: Length of the clip.
+        dt: Control step, for an env that cannot be built here; ``None`` builds the env
+            to read it.
     """
 
     name: str
@@ -207,11 +209,14 @@ class Clip:
     key_light: bool = False
     out: Path = Path("dev/clips")
     seconds: float = 5.0
+    dt: float | None = None
 
     def export(self) -> Path:
         """Write the scene, motion, and metadata of the clip; return its directory."""
-        spec = mjnax.env.make(self.env, backend=physics.Mujoco).spec
-        mj_model, dt = mjnax.env.recipe(self.env).mj_model, spec.dt
+        dt = self.dt
+        if dt is None:
+            dt = mjnax.env.make(self.env, backend=physics.Mujoco).spec.dt
+        mj_model = mjnax.env.recipe(self.env).mj_model
         steps = round(self.seconds / dt)
         motion = self.motion.states(self.env, dt, steps)
         theme = Theme.load()
@@ -295,7 +300,8 @@ class MinariHopper(Clip):
 
 @dataclasses.dataclass(frozen=True)
 class D4rlAnt(Clip):
-    """D4RL expert Ant, the straightest 5 s of episode 19."""
+    """D4RL expert Ant, the straightest 5 s of episode 19. From MuJoCo 4.0 on, its env
+    builds only on the MuJoCo 2.1.0 engine, so its control step is given."""
 
     name: str = "d4rl_ant-expert-v2"
     env: str = "gym/Ant-v2"
@@ -303,6 +309,7 @@ class D4rlAnt(Clip):
     view: Orbit = Orbit("torso", distance=4.0, azimuth=90.0, elevation=-25.0)
     label: str = "D4RL/ant-expert-v2"
     lanes: float = 2.2
+    dt: float = 0.05
 
 
 @dataclasses.dataclass(frozen=True)

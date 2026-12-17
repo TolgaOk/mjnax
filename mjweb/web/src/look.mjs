@@ -48,7 +48,7 @@ const CONTROLS = [
     'segmented',
     'video_size',
     'Video size',
-    [320, 640, 1080, 2160].map(v => option(v)),
+    [240, 320, 640, 1080, 2160].map(v => option(v)),
   ),
 ];
 

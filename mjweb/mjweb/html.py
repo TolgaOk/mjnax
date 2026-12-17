@@ -67,7 +67,7 @@ class Look:
     camera: Literal["bundle", "orbit"] = "bundle"
     zoom: float = 1.0
     speed: float = 1.0
-    video_size: int = 320
+    video_size: int = 240
 
     @classmethod
     def read(cls, path: str | Path) -> Look:
