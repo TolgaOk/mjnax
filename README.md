@@ -26,6 +26,8 @@ Supports `cpu-mujoco`, [MJX](https://mujoco.readthedocs.io/en/stable/mjx.html), 
 <img src="docs/clips/gymnasium_HumanoidStandup-v5.gif" width="120" alt="gymnasium/HumanoidStandup-v5">
 </p>
 
+`mjnax` comes with [mjweb](mjweb/README.md), a web renderer that gives all environments a unified look for human visualization, in the browser with [three.js](https://threejs.org).
+
 
 ## Quickstart
 
