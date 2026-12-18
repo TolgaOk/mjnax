@@ -107,7 +107,7 @@ def check_space(tree: chex.ArrayTree, space: Space) -> None:
     jax.tree.map(lambda box, leaf: chex.assert_shape(leaf, box.shape), space, tree)
 
 
-type AutoReset = Literal["off", "fresh", "cached"]
+type AutoReset = Literal["off", "cached", "fresh", "fresh_nosync"]
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -118,10 +118,15 @@ class Env[Data, Obs, Act]:
     and applies ``spec.max_eps_len``. Otherwise the environment truncates at
     ``spec.max_eps_len`` and resets on the step after an episode ends, as Gymnasium's
     next-step autoreset does: that step ignores its action, starts a new episode, and
-    returns its first observation with zero reward and both flags false. ``"fresh"``
-    draws the new episode from ``task.reset`` with the step's key, and ``"cached"``
-    restarts from the state the world was created or last reset at. Under ``vmap``,
-    fresh resets run only on steps where some world needs one.
+    returns its first observation with zero reward and both flags false.
+
+    - ``"cached"`` restarts from the state the world was created or last reset at.
+    - ``"fresh"`` draws the new episode from ``task.reset`` with the step's key. Under
+      ``vmap``, the reset runs only on steps where some world needs one; on GPU, deciding
+      that waits for the device on every step, which suits ``jax.lax.scan``.
+    - ``"fresh_nosync"`` gives the same results as ``"fresh"``, but resets every world on
+      every step and keeps the reset where needed, without waiting for the device, which
+      suits Python loops.
 
     Type parameters:
         Data: Physics data threaded through steps.
@@ -146,7 +151,7 @@ class Env[Data, Obs, Act]:
         spec: Observation and action spaces, timestep, and episode limit.
         physics: Backend that advances the MuJoCo model.
         task: Observation, reward, termination, and reset semantics.
-        autoreset: ``"off"``, ``"fresh"``, or ``"cached"``.
+        autoreset: ``"off"``, ``"cached"``, ``"fresh"``, or ``"fresh_nosync"``.
 
     Public dataclasses:
         State: Physics data and episode bookkeeping of one world.
@@ -166,8 +171,10 @@ class Env[Data, Obs, Act]:
 
     def __post_init__(self) -> None:
         """Validate the autoreset mode."""
-        if self.autoreset not in ("off", "fresh", "cached"):
-            raise ValueError(f"Unknown autoreset {self.autoreset!r}; use off, fresh, or cached")
+        if self.autoreset not in ("off", "cached", "fresh", "fresh_nosync"):
+            raise ValueError(
+                f"Unknown autoreset {self.autoreset!r}; use off, cached, fresh, or fresh_nosync"
+            )
 
     @dataclass
     class State[D, S = Any]:
@@ -230,6 +237,8 @@ class Env[Data, Obs, Act]:
         trun = jnp.bool_(False) if limit is None else t >= limit
         if self.autoreset == "fresh":
             data = self._reset_done(key, state.done, data)
+        elif self.autoreset == "fresh_nosync":
+            data = self.physics.where(state.done, self.task.reset(key, self.physics), data)
         elif state.first is None:
             raise ValueError("autoreset='cached' needs a state from init or reset of this env")
         else:

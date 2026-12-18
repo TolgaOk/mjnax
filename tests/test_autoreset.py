@@ -116,6 +116,25 @@ def test_cached_autoreset_restarts_from_the_first_state():
     assert float(rew) == 0.0
 
 
+@pytest.mark.parametrize(("name", "backend"), CASES)
+def test_nosync_autoreset_matches_fresh(name, backend):
+    keys, acts = inputs(make(name, backend, "fresh"))
+    rollouts = []
+    for autoreset in ("fresh", "fresh_nosync"):
+        env = make(name, backend, autoreset)
+        step = jax.jit(jax.vmap(env.step))
+        state = jax.jit(jax.vmap(env.init))(jax.random.split(jax.random.key(2), WORLDS))
+        rollout = []
+        for key, act in zip(keys, acts, strict=True):
+            obs, state, rew, term, trun = step(key, state, act)
+            rollout.append((obs, rew, term, trun, state.t, state.done, state.data.qpos))
+        rollouts.append(rollout)
+    assert any(bool(done.any()) for *_, done, _ in rollouts[0])
+    for ours, reference in zip(*rollouts, strict=True):
+        for a, b in zip(ours, reference, strict=True):
+            np.testing.assert_array_equal(a, b)
+
+
 def test_off_never_truncates_or_resets():
     env = make("gymnasium/Hopper-v5", physics.Mjx, "off")
     key = jax.random.key(5)
@@ -212,7 +231,7 @@ class FullWhere:
         return data
 
 
-@pytest.mark.parametrize("autoreset", ["fresh", "cached"])
+@pytest.mark.parametrize("autoreset", ["fresh", "fresh_nosync", "cached"])
 @pytest.mark.parametrize(
     ("name", "backend"),
     [
