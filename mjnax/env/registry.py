@@ -50,7 +50,8 @@ def make(name: str, autoreset: AutoReset = "off", **overrides: Any) -> Env[Any, 
 
     Args:
         name: Qualified name such as ``"mjnax/Pendulum-v0"``.
-        autoreset: ``"off"``, ``"fresh"``, or ``"cached"``; see :class:`Env`.
+        autoreset: ``"off"``, ``"cached"``, ``"fresh"``, or ``"fresh_nosync"``; see
+            :class:`Env`.
         **overrides: Recipe fields to replace, such as ``reset_noise_scale``.
 
     Returns:
