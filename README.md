@@ -10,7 +10,7 @@ Supports `cpu-mujoco`, [`mjx`](https://mujoco.readthedocs.io/en/stable/mjx.html)
 
 
 <p align="center">
-<img src="docs/clips/minari_humanoid-expert-v0.gif" width="120" alt="minari/humanoid-expert-v0">
+<a href="https://tolgaok.github.io/mjnax/minari_humanoid-expert-v0.html"><img src="docs/clips/minari_humanoid-expert-v0.gif" width="120" alt="minari/humanoid-expert-v0"></a>
 <img src="docs/clips/d4rl_ant-expert-v2.gif" width="120" alt="d4rl/ant-expert-v2">
 <img src="docs/clips/playground_FingerTurnHard.gif" width="120" alt="playground/FingerTurnHard">
 <img src="docs/clips/gymnasium_InvertedDoublePendulum-v5.gif" width="120" alt="gymnasium/InvertedDoublePendulum-v5">
@@ -26,7 +26,7 @@ Supports `cpu-mujoco`, [`mjx`](https://mujoco.readthedocs.io/en/stable/mjx.html)
 <img src="docs/clips/gymnasium_HumanoidStandup-v5.gif" width="120" alt="gymnasium/HumanoidStandup-v5">
 </p>
 
-`mjnax` comes with [`mjweb`](mjweb/README.md), a *web renderer* that gives all environments a unified look for "human" visualization (GIFs above are rendered with `mjweb`).
+`mjnax` comes with [`mjweb`](mjweb/README.md), a *web renderer* that gives all environments a unified look for "human" visualization (GIFs above are rendered with `mjweb`). Try the [Humanoid live](https://tolgaok.github.io/mjnax/minari_humanoid-expert-v0.html) in your browser.
 
 
 ## Quickstart
