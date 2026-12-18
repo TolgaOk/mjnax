@@ -12,6 +12,7 @@ import webbrowser
 from importlib import resources
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 import tyro
 
@@ -96,6 +97,7 @@ def page(scene: Scene, look: Look = Look(), texture_size: int = 2048, quality: i
     web = resources.files("mjweb") / "web"
     parts = {
         "TITLE": html.escape(scene.label or scene.name),
+        "ICON": quote(" ".join(web.joinpath("icon.svg").read_text().split()), safe=" '/:=.,()"),
         "STYLE": web.joinpath("viewer.css").read_text(),
         "SCENE": _inline(json.dumps(description, separators=(",", ":"))),
         "LOOK": _inline(json.dumps(dataclasses.asdict(look))),
