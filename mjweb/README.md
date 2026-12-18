@@ -16,8 +16,10 @@ uv run mjweb <scene-path> --out <html-output-path> --open
 ```
 
 <p align="center">
-<img src="docs/viewer.webp" width="480" alt="mjweb in the browser: a Minari Humanoid clip with the panel of visual properties">
+<a href="https://tolgaok.github.io/mjnax/minari_humanoid-expert-v0.html"><img src="docs/viewer.webp" width="480" alt="mjweb in the browser: a Minari Humanoid clip with the panel of visual properties"></a>
 </p>
+
+Click the image to see the interactive web view.
 
 See `uv run mjweb --help` for details.
 
