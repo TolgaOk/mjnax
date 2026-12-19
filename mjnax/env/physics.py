@@ -7,8 +7,9 @@ that tasks read, together with a ``native`` payload that only the backend uses.
   available on every accelerator.
 - :class:`MjxWarp` steps MJX on its Warp implementation in float32, on CUDA GPUs
   or the CPU; requires the ``warp`` extra.
-- :class:`Mujoco` steps C MuJoCo on the host through ``jax.pure_callback``; it is
-  the reference against which the other backends are compared. Given an
+- :class:`Mujoco` steps C MuJoCo on the host through ``jax.pure_callback``, a batch
+  of worlds per call on a pool of threads; it is the reference against which the
+  other backends are compared. Given an
   :class:`~mjnax.env.engine.Engine`, it steps that pinned MuJoCo release instead of the
   installed one.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import math
 import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -665,8 +667,10 @@ class Mujoco:
     """Step C MuJoCo on the host through ``jax.pure_callback``.
 
     The simulation continues from the state fields and the solver warm start kept
-    in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable,
-    and batched worlds are stepped sequentially.
+    in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable.
+    A batch of worlds reaches the host in one callback, which restores every world
+    into one data, reset between worlds; results are those of stepping the worlds
+    one at a time.
 
     With an ``engine``, the steps run on that pinned MuJoCo release, compiled from the
     original MJCF file, and the solver of ``mj_model`` is copied to it. Tasks keep reading
@@ -684,6 +688,7 @@ class Mujoco:
     Public methods:
         init: Create data at a generalized position and velocity.
         step: Advance a number of physics steps under constant control.
+        step_or_init: Step a world, or create data at a start if it restarts.
         replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
         snapshot: Keep the state that ``where`` restarts a world from.
@@ -700,7 +705,7 @@ class Mujoco:
     engine: Engine | None = None
 
     def __post_init__(self) -> None:
-        """Copy the solver to the engine and check the constants tasks read."""
+        """Copy the solver to the engine and check the constants it compiles."""
         if self.engine is None:
             return
         self.engine.model.opt.solver = int(self.mj_model.opt.solver)
@@ -732,6 +737,28 @@ class Mujoco:
         host_step = functools.partial(self._host_step, nstep=nstep)
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         return self._call(host_step, *state, data.native, ctrl)
+
+    def step_or_init(
+        self,
+        data: Data[jax.Array],
+        ctrl: chex.Array,
+        nstep: int,
+        done: jax.Array,
+        qpos: chex.Array,
+        qvel: chex.Array,
+    ) -> Data[jax.Array]:
+        """``init(qpos, qvel)`` if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``.
+
+        Runs only the branch taken, in one callback.
+        """
+        chex.assert_shape(done, ())
+        chex.assert_shape(ctrl, (self.mj_model.nu,))
+        chex.assert_shape(qpos, (self.mj_model.nq,))
+        chex.assert_shape(qvel, (self.mj_model.nv,))
+        host = functools.partial(self._host_step_or_init, nstep=nstep)
+        state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
+        flag = jnp.asarray(done, jnp.result_type(float))
+        return self._call(host, flag, qpos, qvel, *state, data.native, ctrl)
 
     def replace(
         self,
@@ -770,21 +797,41 @@ class Mujoco:
         fields = {name: getattr(data, name) for name in STATE + DERIVED}
         return Snapshot(**fields, native=data.native)
 
-    def _call(self, host: Callable[..., Data[np.ndarray]], *args: chex.Array) -> Data[jax.Array]:
-        """Run ``host`` on float ``args`` as a callback at JAX's default precision.
+    def _call(self, host: Callable[..., None], *args: chex.Array) -> Data[jax.Array]:
+        """Run ``host`` per world on float ``args`` as one callback at JAX's default precision.
 
         Inputs and outputs cross the callback as ``uint32`` bits, so their precision
-        is fixed at trace time.
+        is fixed at trace time. Under ``vmap``, the callback receives every world of
+        the batch and runs ``host(scratch, out, i, *args_i)`` on each, writing its
+        fields into row ``i`` of the batch arrays ``out``. ``scratch`` is host data of
+        this callback only, or ``None`` with an engine.
         """
         dtype = jnp.result_type(float)
-
-        def unpacked(*bits: np.ndarray) -> Data[np.ndarray]:
-            """Decode the inputs, run ``host``, and encode its outputs."""
-            data = host(*(_host_from_bits(b, dtype) for b in bits))
-            return jax.tree.map(lambda x: _host_to_bits(x, dtype), data)
-
         bits = [_device_to_bits(arg, dtype) for arg in args]
-        out = jax.pure_callback(unpacked, self._shapes(dtype), *bits, vmap_method="sequential")
+        ranks = [b.ndim for b in bits]
+        shapes = self._shapes(dtype)
+
+        def batched(*bits: np.ndarray) -> Data[np.ndarray]:
+            """Decode a batch, run ``host`` on each world, and encode the outputs."""
+            batch = bits[0].shape[: bits[0].ndim - ranks[0]]
+            size = math.prod(batch)
+            values = [
+                _host_from_bits(b, dtype).reshape(size, *b.shape[len(batch) : -1]) for b in bits
+            ]
+            out = {
+                name: np.empty((size, *getattr(shapes, name).shape[:-1]), dtype)
+                for name in (*STATE, *DERIVED, "native")
+            }
+            scratch = structs.MjData(self.mj_model) if self.engine is None else None
+            for i in range(size):
+                host(scratch, out, i, *(value[i] for value in values))
+            fields: dict[str, Any] = {
+                name: _host_to_bits(value, dtype).reshape(*batch, *getattr(shapes, name).shape)
+                for name, value in out.items()
+            }
+            return Data(**fields)
+
+        out = jax.pure_callback(batched, shapes, *bits, vmap_method="broadcast_all")
         return jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
 
     def _shapes(self, dtype: np.dtype) -> Data[jax.ShapeDtypeStruct]:
@@ -802,10 +849,11 @@ class Mujoco:
         return Data(**shapes, native=warmstart)
 
     @contextlib.contextmanager
-    def _host_data(self) -> Iterator[Any]:
-        """Host data at the model's defaults, from the engine or the installed MuJoCo."""
+    def _host_data(self, scratch: Any) -> Iterator[Any]:
+        """Host data at the model's defaults: ``scratch`` reset, or the engine's data."""
         if self.engine is None:
-            yield structs.MjData(self.mj_model)
+            functions.mj_resetData(self.mj_model, scratch)
+            yield scratch
         else:
             with self.engine.data() as mj_data:
                 yield mj_data
@@ -828,25 +876,28 @@ class Mujoco:
             if self.contact_forces:
                 self.engine.rne_post_constraint()
 
-    def _export(self, mj_data: Any) -> Data[np.ndarray]:
-        """Copy host data into the common view."""
-        fields: dict[str, Any] = {
-            name: np.array(getattr(mj_data, name)) for name in STATE + DERIVED
-        }
-        for name in MATRICES:
-            fields[name] = fields[name].reshape(-1, 3, 3)
-        return Data(**fields, native=np.array(mj_data.qacc_warmstart))
+    def _export(self, mj_data: Any, out: dict[str, np.ndarray], i: int) -> None:
+        """Copy host data into row ``i`` of the batch arrays of the common view."""
+        for name in STATE + DERIVED:
+            value = getattr(mj_data, name)
+            out[name][i] = value.reshape(-1, 3, 3) if name in MATRICES else value
+        out["native"][i] = mj_data.qacc_warmstart
 
-    def _host_init(self, qpos: np.ndarray, qvel: np.ndarray) -> Data[np.ndarray]:
-        """Set the state and run ``mj_forward`` on the host."""
-        with self._host_data() as mj_data:
+    def _host_init(
+        self, scratch: Any, out: dict[str, np.ndarray], i: int, qpos: np.ndarray, qvel: np.ndarray
+    ) -> None:
+        """Set the state, run ``mj_forward`` on the host, and export world ``i``."""
+        with self._host_data(scratch) as mj_data:
             mj_data.qpos[:] = qpos
             mj_data.qvel[:] = qvel
             self._forward(mj_data)
-            return self._export(mj_data)
+            self._export(mj_data, out, i)
 
     def _host_step(
         self,
+        scratch: Any,
+        out: dict[str, np.ndarray],
+        i: int,
         qpos: np.ndarray,
         qvel: np.ndarray,
         act: np.ndarray,
@@ -857,9 +908,9 @@ class Mujoco:
         ctrl: np.ndarray,
         *,
         nstep: int,
-    ) -> Data[np.ndarray]:
-        """Restore the state, step C MuJoCo, and export the result."""
-        with self._host_data() as mj_data:
+    ) -> None:
+        """Restore the state, step C MuJoCo, and export world ``i``."""
+        with self._host_data(scratch) as mj_data:
             mj_data.qpos[:] = qpos
             mj_data.qvel[:] = qvel
             mj_data.act[:] = act
@@ -869,7 +920,24 @@ class Mujoco:
             mj_data.qacc_warmstart[:] = warmstart
             mj_data.ctrl[:] = ctrl
             self._advance(mj_data, nstep)
-            return self._export(mj_data)
+            self._export(mj_data, out, i)
+
+    def _host_step_or_init(
+        self,
+        scratch: Any,
+        out: dict[str, np.ndarray],
+        i: int,
+        done: np.ndarray,
+        start_qpos: np.ndarray,
+        start_qvel: np.ndarray,
+        *state: np.ndarray,
+        nstep: int,
+    ) -> None:
+        """Init world ``i`` at its start if ``done``, else step it."""
+        if done:
+            self._host_init(scratch, out, i, start_qpos, start_qvel)
+        else:
+            self._host_step(scratch, out, i, *state, nstep=nstep)
 
     def detach(self, data: Data[jax.Array]) -> Data[jax.Array]:
         """The data to carry between steps: all of it, since every buffer is of one world."""
