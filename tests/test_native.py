@@ -1,0 +1,233 @@
+"""The native C MuJoCo path steps exactly as the Python path, safely across threads."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import gc
+import os
+import pickle
+import subprocess
+import sys
+import threading
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from mujoco import _callbacks as callbacks
+from mujoco import _structs as structs
+
+import mjnax.env as mx
+from mjnax.env import physics
+from mjnax.env.env import Box, Discrete
+
+native = pytest.importorskip("mjnax_native")
+pytestmark = pytest.mark.skipif(not native.available(), reason=str(native.reason()))
+
+WORLDS, STEPS = 6, 8
+ENGINES = {"gym/Ant-v2"}
+
+
+def pair(name: str, autoreset: Any = "sync") -> tuple[Any, Any]:
+    """The native env and the same env on the Python path, with episodes of three steps."""
+    env = mx.make(name, autoreset=autoreset, backend=physics.Mujoco)
+    env = dataclasses.replace(env, spec=dataclasses.replace(env.spec, max_eps_len=3))
+    assert isinstance(env.physics, physics.Mujoco)
+    python = dataclasses.replace(env, physics=dataclasses.replace(env.physics, native=False))
+    return env, python
+
+
+def rollout(env: Any, steps: int = STEPS, worlds: int = WORLDS) -> list[Any]:
+    """Outcomes and data of a random-action rollout."""
+    keys = jax.random.split(jax.random.key(0), (steps, worlds))
+    space = env.spec.act
+    if isinstance(space, Discrete):
+        acts = jax.random.randint(jax.random.key(1), (steps, worlds), 0, space.n)
+    else:
+        assert isinstance(space, Box)
+        acts = jax.random.uniform(jax.random.key(1), (steps, worlds, *space.shape), minval=-1)
+    step, state = jax.jit(jax.vmap(env.step)), jax.jit(jax.vmap(env.init))(keys[0])
+    out = []
+    for key, act in zip(keys, acts, strict=True):
+        res, state = step(key, act, state)
+        out.append((res, state))
+    return out
+
+
+def assert_bits_equal(a: Any, b: Any) -> None:
+    """Assert two pytrees are equal leaf by leaf, bit for bit."""
+    for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True):
+        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
+
+
+@pytest.mark.parametrize("name", sorted(set(mx.registry.names()) - ENGINES))
+def test_native_steps_every_env_as_the_python_path(name):
+    env, python = pair(name)
+    assert env.physics._native() is not None and python.physics._native() is None
+    assert_bits_equal(rollout(env), rollout(python))
+
+
+@pytest.mark.parametrize("name", ["gymnasium/Hopper-v5", "gymnasium/Humanoid-v5"])
+def test_native_steps_as_the_python_path_in_double_precision(name):
+    with jax.enable_x64(True):
+        env, python = pair(name)
+        assert_bits_equal(rollout(env), rollout(python))
+
+
+def test_restart_modes_match_the_python_path():
+    for autoreset, restart in [("nosync", "fresh"), ("sync", "cached"), ("off", "fresh")]:
+        env, python = pair("playground/FingerTurnEasy", autoreset)
+        env, python = (dataclasses.replace(e, restart=restart) for e in (env, python))
+        assert_bits_equal(rollout(env), rollout(python))
+
+
+def test_python_threads_on_one_env_step_exactly():
+    env, python = pair("gymnasium/Hopper-v5")
+    expected = rollout(python)
+    results: list[Any] = [None] * 4
+
+    def run(index: int) -> None:
+        results[index] = rollout(env)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for result in results:
+        assert_bits_equal(result, expected)
+
+
+def test_two_envs_in_one_jit_step_exactly():
+    hopper, hopper_py = pair("gymnasium/Hopper-v5")
+    walker, walker_py = pair("gymnasium/Walker2d-v5")
+
+    def both(h: Any, w: Any) -> Any:
+        keys = jax.random.split(jax.random.key(0), WORLDS)
+        hs, ws = jax.vmap(h.init)(keys), jax.vmap(w.init)(keys)
+        act = jnp.full((WORLDS, 3), 0.3)
+        return jax.vmap(h.step)(keys, act, hs), jax.vmap(w.step)(
+            keys, jnp.full((WORLDS, 6), 0.3), ws
+        )
+
+    assert_bits_equal(jax.jit(lambda: both(hopper, walker))(), both(hopper_py, walker_py))
+
+
+def test_a_compiled_step_outlives_its_env():
+    def compiled() -> Any:
+        env, _ = pair("gymnasium/Hopper-v5")
+        state = jax.vmap(env.init)(jax.random.split(jax.random.key(0), WORLDS))
+        act = jnp.zeros((WORLDS, 3))
+        fn = jax.jit(jax.vmap(env.step)).lower(
+            jax.random.split(jax.random.key(1), WORLDS), act, state
+        )
+        return fn.compile(), state, act
+
+    fn, state, act = compiled()
+    gc.collect()
+    res, _ = fn(jax.random.split(jax.random.key(1), WORLDS), act, state)
+    assert np.isfinite(np.asarray(res.rew)).all()
+
+
+def test_physics_pickles_and_copies_after_native_steps():
+    env, _ = pair("gymnasium/Hopper-v5")
+    rollout(env, steps=1)
+    for clone in (pickle.loads(pickle.dumps(env.physics)), copy.deepcopy(env.physics)):
+        again = dataclasses.replace(env, physics=clone)
+        assert_bits_equal(rollout(again, steps=2), rollout(env, steps=2))
+
+
+def test_a_mujoco_error_in_a_world_raises_and_the_next_call_works():
+    boxes = "".join(
+        f'<body pos="{i} 0 1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
+        for i in range(10)
+    )
+    xml = f'<mujoco><size memory="16K"/><worldbody>{boxes}<geom type="plane" size="50 50 .1"/>'
+    small = physics.Mujoco(structs.MjModel.from_xml_string(xml + "</worldbody></mujoco>"))
+    overlap = jnp.tile(jnp.array([0, 0, 0.05, 1, 0, 0, 0.0]), (WORLDS, 10))
+    with pytest.raises(Exception, match="MuJoCo error: mj_stackAlloc"):
+        jax.block_until_ready(jax.jit(jax.vmap(small.init))(overlap, jnp.zeros((WORLDS, 60))))
+    env, python = pair("gymnasium/Hopper-v5")
+    assert_bits_equal(rollout(env, steps=2), rollout(python, steps=2))
+
+
+def test_a_callback_set_before_tracing_uses_the_python_path():
+    env, python = pair("gymnasium/Hopper-v5")
+    callbacks.set_mjcb_control(lambda m, d: None)
+    try:
+        assert not native.available() and env.physics._native() is None
+        assert_bits_equal(rollout(env, steps=2), rollout(python, steps=2))
+    finally:
+        callbacks.set_mjcb_control(None)
+    assert native.available()
+
+
+def test_a_callback_set_after_tracing_raises():
+    env, _ = pair("gymnasium/Hopper-v5")
+    keys = jax.random.split(jax.random.key(0), WORLDS)
+    init = jax.jit(jax.vmap(env.init))
+    jax.block_until_ready(init(keys))
+    callbacks.set_mjcb_control(lambda m, d: None)
+    try:
+        with pytest.raises(Exception, match="callback or handler was set after tracing"):
+            jax.block_until_ready(init(keys))
+    finally:
+        callbacks.set_mjcb_control(None)
+
+
+SCRIPT = """
+import sys, numpy as np, jax
+import mjnax.env as mx
+from mjnax.env import physics
+import mjnax_native
+env = mx.make("gymnasium/Hopper-v5", autoreset="sync", backend=physics.Mujoco)
+n = int(sys.argv[2])
+keys = jax.random.split(jax.random.key(0), n)
+state = jax.jit(jax.vmap(env.init))(keys)
+acts = jax.random.uniform(jax.random.key(1), (n, 3), minval=-1)
+step = jax.jit(jax.vmap(env.step))
+for _ in range(3):
+    res, state = step(keys, acts, state)
+np.save(sys.argv[1], np.asarray(state.data.qpos))
+print(mjnax_native.threads(), sys.argv[3] if len(sys.argv) > 3 else "")
+"""
+
+
+def run_script(tmp_path: Any, nthread: int, worlds: int) -> tuple[np.ndarray, str]:
+    """Run ``SCRIPT`` in a fresh process with a pool of ``nthread`` threads."""
+    out = tmp_path / f"qpos_{nthread}_{worlds}.npy"
+    env = {**os.environ, "MJNAX_NTHREAD": str(nthread)}
+    done = subprocess.run(
+        [sys.executable, "-c", SCRIPT, str(out), str(worlds)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+    )
+    return np.load(out), done.stdout.split()[0]
+
+
+def test_thread_count_does_not_change_results(tmp_path):
+    one, size_one = run_script(tmp_path, 1, 33)
+    many, size_many = run_script(tmp_path, 3, 33)
+    assert (size_one, size_many) == ("1", "3")
+    np.testing.assert_array_equal(one, many)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="counts threads in /proc")
+def test_a_large_batch_runs_on_the_pool_threads_only(tmp_path):
+    script = SCRIPT + "\nimport os\nprint(len(os.listdir('/proc/self/task')))\n"
+    env = {**os.environ, "MJNAX_NTHREAD": "4"}
+    out = tmp_path / "qpos.npy"
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(out), "16384"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=900,
+    )
+    assert int(done.stdout.split()[-1]) < 200

@@ -26,6 +26,9 @@ warp = [
 mjweb = [
     "mjweb==0.1.0",
 ]
+native = [
+    "mjnax-native==0.1.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]
@@ -69,6 +72,7 @@ line-ending = "auto"
 [dependency-groups]
 dev = [
     "mjnax-engines==0.1.0",
+    "mjnax-native==0.1.0",
     "pytest==9.0.1",
     "ruff==0.17.6",
     "ty==0.0.58",
@@ -87,7 +91,8 @@ scripts = [
 default-groups = ["dev", "reference"]
 
 [tool.uv.workspace]
-members = ["mjweb"]
+members = ["mjweb", "native"]
 
 [tool.uv.sources]
 mjweb = { workspace = true }
+mjnax-native = { workspace = true }

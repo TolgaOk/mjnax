@@ -670,7 +670,8 @@ class Mujoco:
     in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable.
     A batch of worlds reaches the host in one callback, which restores every world
     into one data, reset between worlds; results are those of stepping the worlds
-    one at a time.
+    one at a time. With ``mjnax-native`` installed, the batch steps instead on a pool
+    of native threads through a JAX FFI call on CPU, with equal results.
 
     With an ``engine``, the steps run on that pinned MuJoCo release, compiled from the
     original MJCF file, and the solver of ``mj_model`` is copied to it. Tasks keep reading
@@ -684,6 +685,8 @@ class Mujoco:
         contact_forces: Compute ``cfrc_ext`` after each step with
             ``mj_rnePostConstraint``.
         engine: Pinned MuJoCo release to step instead of the installed one.
+        native: Step through ``mjnax-native`` when it is installed and usable: no
+            engine, a CPU default backend, and no user callback set in MuJoCo.
 
     Public methods:
         init: Create data at a generalized position and velocity.
@@ -703,6 +706,7 @@ class Mujoco:
     mj_model: structs.MjModel
     contact_forces: bool = False
     engine: Engine | None = None
+    native: bool = True
 
     def __post_init__(self) -> None:
         """Copy the solver to the engine and check the constants it compiles."""
@@ -729,13 +733,17 @@ class Mujoco:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
+        if (native := self._native()) is not None:
+            return self._native_call(native, native.INIT, 0, qpos, qvel)
         return self._call(self._host_init, qpos, qvel)
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
-        host_step = functools.partial(self._host_step, nstep=nstep)
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
+        if (native := self._native()) is not None:
+            return self._native_call(native, native.STEP, nstep, *state, data.native, ctrl)
+        host_step = functools.partial(self._host_step, nstep=nstep)
         return self._call(host_step, *state, data.native, ctrl)
 
     def step_or_init(
@@ -755,10 +763,13 @@ class Mujoco:
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
-        host = functools.partial(self._host_step_or_init, nstep=nstep)
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         flag = jnp.asarray(done, jnp.result_type(float))
-        return self._call(host, flag, qpos, qvel, *state, data.native, ctrl)
+        inputs = (flag, qpos, qvel, *state, data.native, ctrl)
+        if (native := self._native()) is not None:
+            return self._native_call(native, native.STEP_OR_INIT, nstep, *inputs)
+        host = functools.partial(self._host_step_or_init, nstep=nstep)
+        return self._call(host, *inputs)
 
     def replace(
         self,
@@ -796,6 +807,28 @@ class Mujoco:
         """The state that ``where`` restarts a world from: the fields and the warm start."""
         fields = {name: getattr(data, name) for name in STATE + DERIVED}
         return Snapshot(**fields, native=data.native)
+
+    def _native(self) -> Any:
+        """The ``mjnax_native`` module if this backend steps through it now, else ``None``."""
+        if not self.native or self.engine is not None or jax.default_backend() != "cpu":
+            return None
+        native = _native_module()
+        return native if native is not None and native.available() else None
+
+    def _native_call(self, native: Any, op: int, nstep: int, *args: chex.Array) -> Data[jax.Array]:
+        """Run the native ``op`` on float ``args`` at JAX's default precision."""
+        dtype = jnp.result_type(float)
+        shapes = self._shapes(dtype)
+        names = ["native" if name == "qacc_warmstart" else name for name in native.OUTPUTS]
+        outs = native.call(
+            native.context(self, self.mj_model, self.contact_forces),
+            op,
+            nstep,
+            [jnp.asarray(arg, dtype) for arg in args],
+            [getattr(shapes, name).shape[:-1] for name in names],
+        )
+        fields: dict[str, Any] = dict(zip(names, outs, strict=True))
+        return Data(**fields)
 
     def _call(self, host: Callable[..., None], *args: chex.Array) -> Data[jax.Array]:
         """Run ``host`` per world on float ``args`` as one callback at JAX's default precision.
@@ -946,6 +979,16 @@ class Mujoco:
     def attach(self, data: Data[jax.Array]) -> Data[jax.Array]:
         """Steppable data from carried data: the data itself."""
         return data
+
+
+@functools.cache
+def _native_module() -> Any:
+    """``mjnax_native`` if it is installed, else ``None``."""
+    try:
+        import mjnax_native
+    except ImportError:
+        return None
+    return mjnax_native
 
 
 def create(
