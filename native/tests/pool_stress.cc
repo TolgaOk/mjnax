@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
       reinterpret_cast<void*>(&mj_resetData), reinterpret_cast<void*>(&mj_forward),
       reinterpret_cast<void*>(&mj_step),      reinterpret_cast<void*>(&mj_rnePostConstraint),
       reinterpret_cast<void*>(&_mjPRIVATE_setTlsLogHandler)};
-  mjnax_init(fns, nullptr, 0);
+  mjnax_init(fns, nullptr, nullptr, nullptr, 0);
   mjnax_set_threads(pool_size);
   if (mjnax_acquire(1, 2, m, 1) != 0) return 2;
   Context* ctx = Lookup({1, 2}).get();

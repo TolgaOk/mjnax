@@ -249,3 +249,16 @@ def test_contexts_are_freed_with_their_owners_and_executables():
     del two, init_two
     gc.collect()
     assert lib.mjnax_context_count() == start
+
+
+def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
+    loaded = native._loaded()
+    timer = loaded.fixed[native.FIXED.index("mjcb_time")]
+    assert timer.value is None
+    env, python = pair("gymnasium/Hopper-v5")
+    callbacks.set_mjcb_time(None)
+    try:
+        assert timer.value is not None and native.available()
+        assert_bits_equal(rollout(env, steps=2), rollout(python, steps=2))
+    finally:
+        timer.value = None

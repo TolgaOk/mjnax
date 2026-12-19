@@ -54,9 +54,14 @@ struct Api {
   decltype(&mj_step) step = nullptr;
   decltype(&mj_rnePostConstraint) rne_post_constraint = nullptr;
   SetTlsLogHandler set_tls_log_handler = nullptr;
-  // Process globals that must keep the value they had at init: a callback set
-  // there later could run Python on a native thread without the GIL.
-  std::vector<std::pair<void* const*, void*>> fixed;
+  // Process globals that must keep one of two values given at init: a callback
+  // set there later could run Python on a native thread without the GIL.
+  struct Fixed {
+    void* const* address;
+    void* value;
+    void* also;
+  };
+  std::vector<Fixed> fixed;
 };
 
 Api* g_api = nullptr;  // leaked; set once
@@ -397,8 +402,8 @@ std::string RunBatch(Context* ctx, int64_t op, int64_t nstep, int64_t size, bool
 ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, int64_t key_hi,
                   int64_t key_lo, int64_t nstep) {
   if (g_api == nullptr) return ffi::Error::Internal("mjnax: native library not initialized");
-  for (const auto& [global, value] : g_api->fixed) {
-    if (*global != value) {
+  for (const auto& [global, value, also] : g_api->fixed) {
+    if (*global != value && *global != also) {
       return ffi::Error::Internal("mjnax: a MuJoCo callback or handler was set after tracing");
     }
   }
@@ -491,8 +496,10 @@ MJNAX_EXPORT const char* mjnax_outputs() {
 MJNAX_EXPORT int mjnax_version() { return mjVERSION_HEADER; }
 
 // Set the MuJoCo functions once. ``fns`` holds the 9 function pointers in the
-// order of Api; ``fixed`` the addresses of globals that must keep their value.
-MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, int nfixed) {
+// order of Api; ``fixed`` the addresses of globals that must hold one of their
+// values in ``values`` or ``also``.
+MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* const* values,
+                            void* const* also, int nfixed) {
   if (g_api != nullptr) return 0;
   Api* api = new Api();
   api->copy_model = reinterpret_cast<decltype(api->copy_model)>(fns[0]);
@@ -504,7 +511,7 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, int nfi
   api->step = reinterpret_cast<decltype(api->step)>(fns[6]);
   api->rne_post_constraint = reinterpret_cast<decltype(api->rne_post_constraint)>(fns[7]);
   api->set_tls_log_handler = reinterpret_cast<SetTlsLogHandler>(fns[8]);
-  for (int k = 0; k < nfixed; ++k) api->fixed.emplace_back(fixed[k], *fixed[k]);
+  for (int k = 0; k < nfixed; ++k) api->fixed.push_back({fixed[k], values[k], also[k]});
   g_api = api;
 #if !defined(_WIN32)
   pthread_atfork(nullptr, nullptr, &AfterForkInChild);

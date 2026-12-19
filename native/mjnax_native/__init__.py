@@ -1,7 +1,10 @@
 """Batched, threaded C MuJoCo steps for mjnax as a JAX FFI custom call on CPU.
 
 The native library steps the worlds of a batch on a process-wide pool of native threads,
-each on its own reused ``mjData``, and writes into XLA's buffers. Python owns the
+each on its own reused ``mjData``, and writes into XLA's buffers. Loading it turns off
+MuJoCo's per-stage profiler (``mjcb_time``, which fills ``MjData.timer``) for the whole
+process, since its clock reads cost more than the physics of small models; set
+``MJNAX_TIMERS=1`` to keep it. Python owns the
 lifetime of a model's native context: a :class:`Context` is held by its owner and by
 every executable that calls it.
 
@@ -122,11 +125,18 @@ class _Native:
         except AttributeError as error:
             raise RuntimeError(f"MuJoCo does not export {error}") from error
         self.fixed = [ctypes.c_void_p.in_dll(mj, name) for name in FIXED]
+        self.also = [value.value for value in self.fixed]
+        if os.environ.get("MJNAX_TIMERS", "0") != "1":
+            self.fixed[FIXED.index("mjcb_time")].value = None
         self.values = [value.value for value in self.fixed]
-        addresses = (ctypes.c_void_p * len(self.fixed))(
-            *[ctypes.addressof(value) for value in self.fixed]
+        array = ctypes.c_void_p * len(self.fixed)
+        lib.mjnax_init(
+            (ctypes.c_void_p * len(fns))(*fns),
+            array(*[ctypes.addressof(value) for value in self.fixed]),
+            array(*self.values),
+            array(*self.also),
+            len(self.fixed),
         )
-        lib.mjnax_init((ctypes.c_void_p * len(fns))(*fns), addresses, len(self.fixed))
         lib.mjnax_set_threads.restype = ctypes.c_int
         lib.mjnax_set_threads(_default_threads())
         lib.mjnax_acquire.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int]
@@ -160,7 +170,10 @@ class _Native:
         getters = [getattr(mujoco, f"get_{name}", None) for name in FIXED]
         if any(get is not None and get() is not None for get in getters):
             return False
-        return [value.value for value in self.fixed] == self.values
+        return all(
+            value.value in (fixed, also)
+            for value, fixed, also in zip(self.fixed, self.values, self.also, strict=True)
+        )
 
 
 def _default_threads() -> int:
