@@ -11,3 +11,9 @@ Build for this platform:
 ```
 uv run python native/build.py
 ```
+
+Stress the pool under ThreadSanitizer (C++ harness, real MuJoCo, results checked bit for bit):
+
+```
+uv run python native/tests/stress.py --callers 8 --iterations 400
+```

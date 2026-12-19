@@ -335,18 +335,19 @@ void RunChunks(Job& job, int worker) {
 void Pool::Work(int worker) {
   uint64_t seen = 0;
   for (;;) {
-    Job* current;
+    Job* current = nullptr;
     {
       std::unique_lock<std::mutex> lock(mu);
       start.wait(lock, [&] { return generation != seen; });
       seen = generation;
-      current = job;
+      // Decide under the lock: a job that does not count this worker may end, and
+      // its memory go, as soon as the lock is released.
+      if (job != nullptr && worker < job->workers) current = job;
     }
-    if (current != nullptr && worker < current->workers) RunChunks(*current, worker);
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      if (current != nullptr && worker < current->workers && --running == 0) done.notify_one();
-    }
+    if (current == nullptr) continue;
+    RunChunks(*current, worker);
+    std::lock_guard<std::mutex> lock(mu);
+    if (--running == 0) done.notify_one();
   }
 }
 
@@ -366,6 +367,28 @@ void Pool::Run(Job* current) {
   std::unique_lock<std::mutex> lock(mu);
   done.wait(lock, [&] { return running == 0; });
   job = nullptr;
+}
+
+// Step ``size`` worlds on the pool; returns the first MuJoCo error, or "".
+std::string RunBatch(Context* ctx, int64_t op, int64_t nstep, int64_t size, bool f64,
+                     const void* const* in, void* const* out) {
+  Pool* pool = GetPool();
+  std::lock_guard<std::mutex> batch(pool->batch);
+  if (static_cast<int>(ctx->scratch.size()) < pool->size) ctx->scratch.resize(pool->size, nullptr);
+  Job job;
+  job.ctx = ctx;
+  job.op = op;
+  job.nstep = nstep;
+  job.size = size;
+  job.f64 = f64;
+  job.in = in;
+  job.out = out;
+  job.chunk = std::max<int64_t>(1, size / (static_cast<int64_t>(pool->size) * 32));
+  int64_t chunks = (size + job.chunk - 1) / job.chunk;
+  job.workers = static_cast<int>(std::min<int64_t>(pool->size, chunks));
+  std::fegetenv(&job.fenv);
+  pool->Run(&job);
+  return job.failed ? job.error : std::string();
 }
 
 // ------------------------------------------------------------------ handler
@@ -428,24 +451,9 @@ ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, 
   if (size < 0) return ffi::Error::InvalidArgument("mjnax: cannot infer the batch size");
   if (size == 0) return ffi::Error::Success();
 
-  Pool* pool = GetPool();
-  std::lock_guard<std::mutex> batch(pool->batch);
-  if (static_cast<int>(ctx->scratch.size()) < pool->size) ctx->scratch.resize(pool->size, nullptr);
-
-  Job job;
-  job.ctx = ctx.get();
-  job.op = op;
-  job.nstep = nstep;
-  job.size = size;
-  job.f64 = dtype == ffi::DataType::F64;
-  job.in = in.data();
-  job.out = out.data();
-  job.chunk = std::max<int64_t>(1, size / (static_cast<int64_t>(pool->size) * 32));
-  int64_t chunks = (size + job.chunk - 1) / job.chunk;
-  job.workers = static_cast<int>(std::min<int64_t>(pool->size, chunks));
-  std::fegetenv(&job.fenv);
-  pool->Run(&job);
-  if (job.failed) return ffi::Error::Internal("mjnax: MuJoCo error: " + job.error);
+  std::string error = RunBatch(ctx.get(), op, nstep, size, dtype == ffi::DataType::F64, in.data(),
+                               out.data());
+  if (!error.empty()) return ffi::Error::Internal("mjnax: MuJoCo error: " + error);
   return ffi::Error::Success();
 }
 
@@ -529,6 +537,16 @@ MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* mo
   }
   ++slot->owners;
   return 0;
+}
+
+// Run a batch without XLA, on float64 buffers in the handler's order; for tests.
+// Returns 0, 1 if the context is unknown, or 2 on a MuJoCo error.
+MJNAX_EXPORT int mjnax_run_batch(int64_t key_hi, int64_t key_lo, int64_t op, int64_t nstep,
+                                 int64_t size, const void* const* in, void* const* out) {
+  std::shared_ptr<Context> ctx =
+      Lookup({static_cast<uint64_t>(key_hi), static_cast<uint64_t>(key_lo)});
+  if (ctx == nullptr) return 1;
+  return RunBatch(ctx.get(), op, nstep, size, true, in, out).empty() ? 0 : 2;
 }
 
 // Drop an owner; the last one frees the context after running calls end.

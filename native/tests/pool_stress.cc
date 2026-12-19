@@ -1,0 +1,107 @@
+// Stress the native pool from several caller threads with batches of mixed sizes,
+// and check every world against a one-thread reference, bit for bit.
+//
+// Build with ThreadSanitizer through native/tests/stress.py; usage:
+//     pool_stress MODEL.xml POOL_SIZE CALLERS ITERATIONS
+
+#include "../src/mjnax_native.cc"
+
+#include <cstdlib>
+#include <random>
+
+extern "C" mjfLogHandler _mjPRIVATE_setTlsLogHandler(mjfLogHandler handler);
+
+namespace {
+
+struct Batch {
+  std::vector<std::vector<double>> in, out;
+  std::vector<const void*> in_ptrs;
+  std::vector<void*> out_ptrs;
+};
+
+Batch Make(const mjModel* m, int64_t size) {
+  Batch b;
+  for (int k = 0; k < kNumStepInputs; ++k) b.in.emplace_back(size * kStepInputs[k].count(m));
+  for (int k = 0; k < kNumOutputs; ++k) b.out.emplace_back(size * kOutputs[k].count(m));
+  for (auto& v : b.in) b.in_ptrs.push_back(v.data());
+  for (auto& v : b.out) b.out_ptrs.push_back(v.data());
+  return b;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 5) return 2;
+  int pool_size = std::atoi(argv[2]), callers = std::atoi(argv[3]), iterations = std::atoi(argv[4]);
+  char error[1000];
+  mjModel* m = mj_loadXML(argv[1], nullptr, error, sizeof(error));
+  if (m == nullptr) {
+    std::fprintf(stderr, "%s\n", error);
+    return 2;
+  }
+  void* fns[] = {
+      reinterpret_cast<void*>(&mj_copyModel), reinterpret_cast<void*>(&mj_deleteModel),
+      reinterpret_cast<void*>(&mj_makeData),  reinterpret_cast<void*>(&mj_deleteData),
+      reinterpret_cast<void*>(&mj_resetData), reinterpret_cast<void*>(&mj_forward),
+      reinterpret_cast<void*>(&mj_step),      reinterpret_cast<void*>(&mj_rnePostConstraint),
+      reinterpret_cast<void*>(&_mjPRIVATE_setTlsLogHandler)};
+  mjnax_init(fns, nullptr, 0);
+  mjnax_set_threads(pool_size);
+  if (mjnax_acquire(1, 2, m, 1) != 0) return 2;
+  Context* ctx = Lookup({1, 2}).get();
+
+  // Inputs of the largest batch, and its one-thread reference outputs.
+  const int64_t kMax = 300;
+  Batch full = Make(m, kMax);
+  std::mt19937 rng(0);
+  std::uniform_real_distribution<double> noise(-0.1, 0.1);
+  for (int64_t i = 0; i < kMax; ++i) {
+    for (int j = 0; j < m->nq; ++j) full.in[0][i * m->nq + j] = m->qpos0[j] + 0.01 * noise(rng);
+    for (int j = 0; j < m->nv; ++j) full.in[1][i * m->nv + j] = noise(rng);
+    for (int j = 0; j < m->nu; ++j) full.in[7][i * m->nu + j] = 4 * noise(rng);
+  }
+  Batch ref = Make(m, kMax);
+  {
+    Job job;
+    job.ctx = ctx;
+    job.op = kStep;
+    job.nstep = 5;
+    job.size = kMax;
+    job.in = full.in_ptrs.data();
+    job.out = ref.out_ptrs.data();
+    mjData* d = mj_makeData(m);
+    for (int64_t i = 0; i < kMax; ++i) World<double>(job, d, i);
+    mj_deleteData(d);
+  }
+
+  const int64_t sizes[] = {1, 2, 3, 5, 17, 64, 300};
+  std::atomic<int64_t> mismatches{0}, failures{0}, worlds{0};
+  std::vector<std::thread> threads;
+  for (int c = 0; c < callers; ++c) {
+    threads.emplace_back([&, c] {
+      std::mt19937 local(c + 1);
+      for (int it = 0; it < iterations; ++it) {
+        int64_t size = sizes[local() % (sizeof(sizes) / sizeof(sizes[0]))];
+        Batch b = Make(m, size);
+        for (int k = 0; k < kNumStepInputs; ++k) {
+          std::copy(full.in[k].begin(), full.in[k].begin() + b.in[k].size(), b.in[k].begin());
+        }
+        if (mjnax_run_batch(1, 2, kStep, 5, size, b.in_ptrs.data(), b.out_ptrs.data()) != 0) {
+          ++failures;
+          continue;
+        }
+        for (int k = 0; k < kNumOutputs; ++k) {
+          if (std::memcmp(b.out[k].data(), ref.out[k].data(), b.out[k].size() * sizeof(double))) {
+            ++mismatches;
+          }
+        }
+        worlds += size;
+      }
+    });
+  }
+  for (auto& t : threads) t.join();
+  std::printf("pool %d callers %d worlds %lld mismatches %lld failures %lld\n", pool_size, callers,
+              static_cast<long long>(worlds.load()), static_cast<long long>(mismatches.load()),
+              static_cast<long long>(failures.load()));
+  return mismatches || failures ? 1 : 0;
+}
