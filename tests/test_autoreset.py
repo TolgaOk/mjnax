@@ -1,4 +1,4 @@
-"""Next-step autoreset matches a hand-written reset loop on the same backend."""
+"""Next-step autoreset matches a hand-written reset loop; restarts follow ``restart``."""
 
 from __future__ import annotations
 
@@ -21,10 +21,19 @@ CASES = [
 ]
 
 
-def make(name: str, backend: Any, autoreset: str) -> mjnax.env.Env[Any, Any, Any]:
+MODES = {
+    "off": ("off", "fresh"),
+    "sync": ("sync", "fresh"),
+    "nosync": ("nosync", "fresh"),
+    "cached": ("sync", "cached"),
+}
+
+
+def make(name: str, backend: Any, mode: str) -> mjnax.env.Env[Any, Any, Any]:
     """Environment with a short episode limit so that rollouts truncate."""
     kwargs = {} if backend is None else {"backend": backend}
-    env = mjnax.env.make(name, autoreset=cast(Any, autoreset), **kwargs)
+    autoreset, restart = MODES[mode]
+    env = mjnax.env.make(name, cast(Any, autoreset), cast(Any, restart), **kwargs)
     return dataclasses.replace(env, spec=dataclasses.replace(env.spec, max_eps_len=LIMIT))
 
 
@@ -53,9 +62,9 @@ def reference(env: mjnax.env.Env[Any, Any, Any], keys: jax.Array, acts: jax.Arra
 
 
 @pytest.mark.parametrize(("name", "backend"), CASES)
-def test_fresh_autoreset_matches_hand_written_loop(name, backend):
+def test_sync_autoreset_matches_hand_written_loop(name, backend):
     with jax.enable_x64(True):
-        env = make(name, backend, "fresh")
+        env = make(name, backend, "sync")
         keys, acts = inputs(env)
         expected = reference(make(name, backend, "off"), keys, acts)
         step = jax.jit(jax.vmap(env.step))
@@ -74,8 +83,8 @@ def test_fresh_autoreset_matches_hand_written_loop(name, backend):
         assert resets > WORLDS
 
 
-def test_fresh_autoreset_runs_one_world_with_a_branch():
-    env = make("gymnasium/Hopper-v5", physics.Mjx, "fresh")
+def test_sync_autoreset_runs_one_world_with_a_branch():
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "sync")
     keys, acts = inputs(env)
     expected = reference(make("gymnasium/Hopper-v5", physics.Mjx, "off"), keys, acts)
     step = jax.jit(env.step)
@@ -91,7 +100,7 @@ def test_fresh_autoreset_runs_one_world_with_a_branch():
 
 
 def test_reset_step_returns_first_observation_with_zero_reward():
-    env = make("gymnasium/Hopper-v5", physics.Mjx, "fresh")
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "sync")
     key = jax.random.key(3)
     state = dataclasses.replace(env.init(key), done=jnp.bool_(True), t=jnp.int32(5))
     out, state = jax.jit(env.step)(key, jnp.ones(3), state)
@@ -118,11 +127,11 @@ def test_cached_autoreset_restarts_from_the_first_state():
 
 
 @pytest.mark.parametrize(("name", "backend"), CASES)
-def test_nosync_autoreset_matches_fresh(name, backend):
-    keys, acts = inputs(make(name, backend, "fresh"))
+def test_nosync_autoreset_matches_sync(name, backend):
+    keys, acts = inputs(make(name, backend, "sync"))
     rollouts = []
-    for autoreset in ("fresh", "fresh_nosync"):
-        env = make(name, backend, autoreset)
+    for mode in ("sync", "nosync"):
+        env = make(name, backend, mode)
         step = jax.jit(jax.vmap(env.step))
         state = jax.jit(jax.vmap(env.init))(jax.random.split(jax.random.key(2), WORLDS))
         rollout = []
@@ -202,10 +211,42 @@ def test_where_selects_cached_snapshots_per_world(name, backend):
         np.testing.assert_array_equal(chosen, expected)
 
 
-def test_unknown_autoreset_is_rejected():
+def test_unknown_autoreset_or_restart_is_rejected():
     env = mjnax.env.make("gymnasium/Hopper-v5")
     with pytest.raises(ValueError, match="autoreset"):
-        dataclasses.replace(env, autoreset=cast(Any, "same_step"))
+        dataclasses.replace(env, autoreset=cast(Any, "fresh"))
+    with pytest.raises(ValueError, match="restart"):
+        dataclasses.replace(env, restart=cast(Any, "same_step"))
+
+
+def test_cached_restart_resets_to_the_start_of_init_without_autoreset():
+    env = mjnax.env.make("gymnasium/Hopper-v5", restart="cached")
+    first = env.init(jax.random.key(1))
+    step = jax.jit(env.step)
+    state = first
+    for i in range(5):
+        _, state = step(jax.random.key(i), jnp.ones(3), state)
+    obs, state = jax.jit(env.reset)(jax.random.key(7), state)
+    np.testing.assert_array_equal(obs, env.obs(first))
+    np.testing.assert_array_equal(state.data.qpos, first.data.qpos)
+    np.testing.assert_array_equal(state.data.qvel, first.data.qvel)
+    again, _ = jax.jit(env.reset)(jax.random.key(8), state)
+    np.testing.assert_array_equal(again, obs)
+
+
+def test_fresh_restart_draws_a_new_start_per_key():
+    env = mjnax.env.make("gymnasium/Hopper-v5")
+    state = env.init(jax.random.key(1))
+    a, _ = env.reset(jax.random.key(7), state)
+    b, _ = env.reset(jax.random.key(8), state)
+    assert not np.array_equal(a, b)
+
+
+def test_cached_restart_needs_a_state_from_init():
+    env = mjnax.env.make("gymnasium/Hopper-v5", restart="cached")
+    uncached = env.State(data=env.init(jax.random.key(1)).data)
+    with pytest.raises(ValueError, match="cached"):
+        env.reset(jax.random.key(2), uncached)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -240,7 +281,7 @@ class FullWhere:
         return self.inner.attach(data)
 
 
-@pytest.mark.parametrize("autoreset", ["fresh", "fresh_nosync", "cached"])
+@pytest.mark.parametrize("mode", ["sync", "nosync", "cached"])
 @pytest.mark.parametrize(
     ("name", "backend"),
     [
@@ -249,8 +290,8 @@ class FullWhere:
         ("playground/HumanoidRun", None),
     ],
 )
-def test_where_without_scratch_buffers_steps_exactly(name, backend, autoreset):
-    env = make(name, backend, autoreset)
+def test_where_without_scratch_buffers_steps_exactly(name, backend, mode):
+    env = make(name, backend, mode)
     full = dataclasses.replace(env, physics=FullWhere(env.physics))
     keys, acts = inputs(env)
     init = jax.random.split(jax.random.key(2), WORLDS)
@@ -268,10 +309,10 @@ def test_where_without_scratch_buffers_steps_exactly(name, backend, autoreset):
             np.testing.assert_array_equal(a, b)
 
 
-@pytest.mark.parametrize("autoreset", ["off", "cached", "fresh", "fresh_nosync"])
+@pytest.mark.parametrize("mode", list(MODES))
 @pytest.mark.parametrize(("name", "backend"), CASES)
-def test_every_leaf_of_a_batch_of_states_has_the_world_axis(name, backend, autoreset):
-    env = make(name, backend, autoreset)
+def test_every_leaf_of_a_batch_of_states_has_the_world_axis(name, backend, mode):
+    env = make(name, backend, mode)
     keys, acts = inputs(env)
     state = jax.jit(jax.vmap(env.init))(jax.random.split(jax.random.key(3), WORLDS))
     _, stepped = jax.jit(jax.vmap(env.step))(keys[0], acts[0], state)
