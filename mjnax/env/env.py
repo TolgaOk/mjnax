@@ -18,7 +18,8 @@ class Physics[Data, Snapshot = Any](Protocol):
     """Physics backend consumed by ``Env`` and tasks.
 
     A snapshot keeps what ``where`` needs to restart a world, as a pytree of arrays of
-    that world only.
+    that world only. Detached data drops the buffers that the worlds of a batch share,
+    which the next step recomputes; ``attach`` restores them before a step.
     """
 
     @property
@@ -36,6 +37,8 @@ class Physics[Data, Snapshot = Any](Protocol):
     ) -> Data: ...
     def where(self, done: jax.Array, fresh: Data | Snapshot, data: Data, /) -> Data: ...
     def snapshot(self, data: Data, /) -> Snapshot: ...
+    def detach(self, data: Data, /) -> Data: ...
+    def attach(self, data: Data, /) -> Data: ...
 
 
 class Backend[Data](Protocol):
@@ -140,6 +143,8 @@ class Env[Data, Obs, Act]:
         physics.replace(data, *, time, mocap_pos, mocap_quat) -> data
         physics.where(done, fresh_data_or_snapshot, data) -> data
         physics.snapshot(data) -> snapshot
+        physics.detach(data) -> data
+        physics.attach(data) -> data
         task.frame_skip
         task.reset(key, physics) -> data
         task.ctrl(action) -> control
@@ -181,7 +186,8 @@ class Env[Data, Obs, Act]:
         """State of one world.
 
         Attributes:
-            data: Physics data.
+            data: Physics data without the buffers that the worlds of a batch share, so
+                that every leaf belongs to this world.
             t: Steps taken in the current episode; counted only with autoreset.
             done: Whether the last step ended the episode; tracked only with autoreset.
             first: Snapshot the world restarts from with ``autoreset="cached"``, else
@@ -196,13 +202,13 @@ class Env[Data, Obs, Act]:
     def init(self, key: jax.Array) -> Env.State[Data]:
         """Create the state of one world at a reset."""
         data = self.task.reset(key, self.physics)
-        return self.State(data=data, first=self._first(data))
+        return self.State(data=self.physics.detach(data), first=self._first(data))
 
     def reset(self, key: jax.Array, state: Env.State[Data]) -> tuple[Obs, Env.State[Data]]:
         """Begin an episode and return its first observation."""
         data = self.task.reset(key, self.physics)
         first = self._first(data) if self.autoreset == "cached" else state.first
-        state = self.State(data=data, first=first)
+        state = self.State(data=self.physics.detach(data), first=first)
         return self.task.obs(data), state
 
     def step(
@@ -211,9 +217,7 @@ class Env[Data, Obs, Act]:
         """Advance one control step under an action matching ``spec.act``.
 
         Step inside ``jax.lax.scan``, or ``jax.jit`` the step with the state donated
-        (``donate_argnums=1``) when calling it from a Python loop. On ``MjxWarp``, Warp
-        replays a recorded graph only while the state's buffers keep their addresses;
-        without donation, it records the graph again on almost every call.
+        (``donate_argnums=1``) when calling it from a Python loop.
 
         Returns:
             The observation after the step, the next state, the reward, whether the
@@ -221,9 +225,11 @@ class Env[Data, Obs, Act]:
         """
         act = jax.tree.map(jnp.asarray, act)
         check_space(act, self.spec.act)
-        data = self.physics.step(state.data, self.task.ctrl(act), self.task.frame_skip)
-        rew = self.task.reward(state.data, act, data)
-        term = jnp.asarray(self.task.term(state.data, act, data), dtype=jnp.bool_)
+        prev = self.physics.attach(state.data)
+        data = self.physics.step(prev, self.task.ctrl(act), self.task.frame_skip)
+        rew = self.task.reward(prev, act, data)
+        term = jnp.asarray(self.task.term(prev, act, data), dtype=jnp.bool_)
+        data = self.physics.detach(data)
         if self.autoreset == "off":
             return (
                 self.task.obs(data),
@@ -263,8 +269,8 @@ class Env[Data, Obs, Act]:
     ) -> Env.State[Data]:
         """Take ``reset_state`` if the scalar ``done`` is true, else ``state``.
 
-        Use this instead of ``jax.tree.map`` to reset some worlds of a ``vmap``
-        batch; backends may share buffers across worlds that must not be selected.
+        Every leaf of a state belongs to its world, so ``jax.tree.map`` with ``jnp.where``
+        selects the same; this selects only the buffers that a step reads.
 
         Raises:
             ValueError: If only one of the states holds a cached first state.
