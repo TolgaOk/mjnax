@@ -81,7 +81,28 @@ class Box:
         np.broadcast_to(self.high, self.shape)
 
 
-type Space = Box | tuple[Space, ...] | list[Space] | dict[str, Space]
+@dataclasses.dataclass(frozen=True, eq=False)
+class Discrete:
+    """Space of integer scalars from ``0`` to ``n - 1``.
+
+    Attributes:
+        n: Number of values.
+    """
+
+    n: int
+
+    def __post_init__(self) -> None:
+        """Validate that the space has a value."""
+        if self.n < 1:
+            raise ValueError(f"Discrete needs at least one value, not n={self.n}")
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """Shape of a value: a scalar."""
+        return ()
+
+
+type Space = Box | Discrete | tuple[Space, ...] | list[Space] | dict[str, Space]
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -90,8 +111,8 @@ class Spec:
 
     Attributes:
         name: Qualified registry name.
-        obs: Observation space, a pytree of :class:`Box` leaves.
-        act: Action space, a pytree of :class:`Box` leaves.
+        obs: Observation space, a pytree of :class:`Box` and :class:`Discrete` leaves.
+        act: Action space, a pytree of :class:`Box` and :class:`Discrete` leaves.
         dt: Control timestep in seconds.
         max_eps_len: Episode limit, or ``None`` for an infinite horizon; the environment
             truncates at it with autoreset, otherwise the caller applies it.
@@ -105,9 +126,18 @@ class Spec:
 
 
 def check_space(tree: chex.ArrayTree, space: Space) -> None:
-    """Assert that ``tree`` has the structure and leaf shapes of ``space``."""
+    """Assert that ``tree`` has the structure and leaf shapes of ``space``.
+
+    Leaves of :class:`Discrete` spaces must also be integers.
+    """
     chex.assert_trees_all_equal_structs(tree, jax.tree.map(lambda box: 0, space))
-    jax.tree.map(lambda box, leaf: chex.assert_shape(leaf, box.shape), space, tree)
+
+    def check(box: Box | Discrete, leaf: chex.Array) -> None:
+        chex.assert_shape(leaf, box.shape)
+        if isinstance(box, Discrete):
+            chex.assert_type(leaf, int)
+
+    jax.tree.map(check, space, tree)
 
 
 type AutoReset = Literal["off", "sync", "nosync"]

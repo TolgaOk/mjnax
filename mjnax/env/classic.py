@@ -21,7 +21,7 @@ import numpy as np
 from mujoco import _structs as structs
 
 from mjnax.env import physics
-from mjnax.env.env import Backend, Box, Env, Physics, Spec
+from mjnax.env.env import Backend, Box, Discrete, Env, Physics, Spec
 
 _ASSETS = Path(__file__).parents[1] / "assets"
 
@@ -29,7 +29,9 @@ type Data = physics.Data[Any]
 type ClassicEnv = Env[Data, jax.Array, jax.Array]
 
 
-def _spec(name: str, mj_model: structs.MjModel, frame_skip: int, obs: Box, act: Box) -> Spec:
+def _spec(
+    name: str, mj_model: structs.MjModel, frame_skip: int, obs: Box, act: Box | Discrete
+) -> Spec:
     """Spec of an infinite-horizon classic task."""
     dt = float(mj_model.opt.timestep) * frame_skip
     return Spec(name=name, obs=obs, act=act, dt=dt, max_eps_len=None)
@@ -75,9 +77,9 @@ def _reset(key: jax.Array, phys: Physics[Data], scale: float) -> Data:
     return phys.init(qpos, qvel)
 
 
-def _one_hot_ctrl(act: jax.Array, num_actions: int) -> jax.Array:
-    """Control ``(1,)`` weighted by a one-hot action over evenly spaced values."""
-    return (jnp.linspace(-1.0, 1.0, num_actions) @ act)[None]
+def _discrete_ctrl(act: jax.Array, num_actions: int) -> jax.Array:
+    """Control ``(1,)`` at index ``act`` of ``num_actions`` evenly spaced values."""
+    return jnp.linspace(-1.0, 1.0, num_actions)[act][None]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,11 +142,11 @@ class Pendulum:
 
 @dataclasses.dataclass(frozen=True)
 class DiscretePendulum:
-    """Pendulum with one-hot actions and one-hot grid observations.
+    """Pendulum with integer actions and one-hot grid observations.
 
     Observation ``(pos_bins * vel_bins,)``: one-hot cell of the wrapped angle and the
-    clipped angular velocity divided by ``pi``. Action ``(num_actions,)``: one-hot
-    weights over ``num_actions`` controls evenly spaced in ``[-1, 1]``.
+    clipped angular velocity divided by ``pi``. Action: integer index of one of
+    ``num_actions`` controls evenly spaced in ``[-1, 1]``.
 
     Attributes:
         backend: Physics backend constructor.
@@ -175,7 +177,7 @@ class DiscretePendulum:
 
     def build(self) -> ClassicEnv:
         """Compose the task with its backend."""
-        obs, act = _one_hot_box(self.num_states), _one_hot_box(self.num_actions)
+        obs, act = _one_hot_box(self.num_states), Discrete(self.num_actions)
         spec = _spec(self.name, self.mj_model, self.frame_skip, obs, act)
         return Env(spec=spec, physics=self.backend(self.mj_model), task=self)
 
@@ -189,8 +191,8 @@ class DiscretePendulum:
         return _reset(key, phys, self.reset_noise_scale)
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the one-hot weighted control."""
-        return _one_hot_ctrl(act, self.num_actions)
+        """Apply the control that the integer ``act`` selects."""
+        return _discrete_ctrl(act, self.num_actions)
 
     def obs(self, data: Data, /) -> jax.Array:
         """One-hot grid cell of the angle and angular velocity."""
@@ -269,12 +271,12 @@ class CartPole:
 
 @dataclasses.dataclass(frozen=True)
 class DiscreteCartPole:
-    """Cart-pole with one-hot actions and one-hot grid observations.
+    """Cart-pole with integer actions and one-hot grid observations.
 
     Observation ``(prod(bins),)``: one-hot cell of the wrapped pole angle, the pole
     angular velocity divided by ``pi``, the cart position, and the cart velocity
-    divided by ``3``, each clipped to ``[-1, 1]``. Action ``(num_actions,)``: one-hot
-    weights over ``num_actions`` controls evenly spaced in ``[-1, 1]``.
+    divided by ``3``, each clipped to ``[-1, 1]``. Action: integer index of one of
+    ``num_actions`` controls evenly spaced in ``[-1, 1]``.
 
     Attributes:
         backend: Physics backend constructor.
@@ -303,7 +305,7 @@ class DiscreteCartPole:
 
     def build(self) -> ClassicEnv:
         """Compose the task with its backend."""
-        obs, act = _one_hot_box(self.num_states), _one_hot_box(self.num_actions)
+        obs, act = _one_hot_box(self.num_states), Discrete(self.num_actions)
         spec = _spec(self.name, self.mj_model, self.frame_skip, obs, act)
         return Env(spec=spec, physics=self.backend(self.mj_model), task=self)
 
@@ -317,8 +319,8 @@ class DiscreteCartPole:
         return _reset(key, phys, self.reset_noise_scale)
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the one-hot weighted control."""
-        return _one_hot_ctrl(act, self.num_actions)
+        """Apply the control that the integer ``act`` selects."""
+        return _discrete_ctrl(act, self.num_actions)
 
     def obs(self, data: Data, /) -> jax.Array:
         """One-hot grid cell of the pole and cart state."""
