@@ -8,6 +8,7 @@
 #include <mujoco/mujoco.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cfenv>
 #include <condition_variable>
@@ -411,8 +412,8 @@ ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, 
     return ffi::Error::InvalidArgument("mjnax: wrong number of buffers");
   }
 
-  std::vector<const void*> in(num_in);
-  std::vector<void*> out(kNumOutputs);
+  std::array<const void*, kNumStepInputs + 3> in{};
+  std::array<void*, kNumOutputs> out{};
   ffi::DataType dtype = ffi::DataType::INVALID;
   int64_t size = -1;
   auto check = [&](ffi::DataType t, size_t elements, int count) -> bool {
@@ -547,6 +548,12 @@ MJNAX_EXPORT int mjnax_run_batch(int64_t key_hi, int64_t key_lo, int64_t op, int
       Lookup({static_cast<uint64_t>(key_hi), static_cast<uint64_t>(key_lo)});
   if (ctx == nullptr) return 1;
   return RunBatch(ctx.get(), op, nstep, size, true, in, out).empty() ? 0 : 2;
+}
+
+// Number of live contexts; for tests.
+MJNAX_EXPORT int mjnax_context_count() {
+  std::lock_guard<std::mutex> lock(*g_registry->mu);
+  return static_cast<int>(g_registry->contexts.size());
 }
 
 // Drop an owner; the last one frees the context after running calls end.

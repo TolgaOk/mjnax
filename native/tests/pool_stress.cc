@@ -9,6 +9,20 @@
 #include <cstdlib>
 #include <random>
 
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+size_t HeapBlocks() {
+  malloc_statistics_t stats;
+  malloc_zone_statistics(nullptr, &stats);
+  return stats.blocks_in_use;
+}
+#elif defined(__GLIBC__)
+#include <malloc.h>
+size_t HeapBlocks() { return mallinfo2().uordblks; }
+#else
+size_t HeapBlocks() { return 0; }
+#endif
+
 extern "C" mjfLogHandler _mjPRIVATE_setTlsLogHandler(mjfLogHandler handler);
 
 namespace {
@@ -100,8 +114,22 @@ int main(int argc, char** argv) {
     });
   }
   for (auto& t : threads) t.join();
+
+  // Steady state: repeated batches on warm scratch data allocate nothing.
+  Batch steady = Make(m, kMax);
+  for (int k = 0; k < kNumStepInputs; ++k) steady.in[k] = full.in[k];
+  for (int k = 0; k < kNumStepInputs; ++k) steady.in_ptrs[k] = steady.in[k].data();
+  mjnax_run_batch(1, 2, kStep, 5, kMax, steady.in_ptrs.data(), steady.out_ptrs.data());
+  size_t before = HeapBlocks();
+  for (int it = 0; it < 50; ++it) {
+    mjnax_run_batch(1, 2, kStep, 5, kMax, steady.in_ptrs.data(), steady.out_ptrs.data());
+  }
+  long long heap = static_cast<long long>(HeapBlocks()) - static_cast<long long>(before);
+  mjnax_release(1, 2);
+  int left = mjnax_context_count();
+  std::printf("heap delta over 50 batches %lld, contexts left %d\n", heap, left);
   std::printf("pool %d callers %d worlds %lld mismatches %lld failures %lld\n", pool_size, callers,
               static_cast<long long>(worlds.load()), static_cast<long long>(mismatches.load()),
               static_cast<long long>(failures.load()));
-  return mismatches || failures ? 1 : 0;
+  return mismatches || failures || heap != 0 || left != 0 ? 1 : 0;
 }
