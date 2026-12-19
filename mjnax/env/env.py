@@ -159,6 +159,7 @@ class Env[Data, Obs, Act]:
         autoreset: ``"off"``, ``"cached"``, ``"fresh"``, or ``"fresh_nosync"``.
 
     Public dataclasses:
+        Step: Outcome of one control step.
         State: Physics data and episode bookkeeping of one world.
 
     Public methods:
@@ -180,6 +181,22 @@ class Env[Data, Obs, Act]:
             raise ValueError(
                 f"Unknown autoreset {self.autoreset!r}; use off, cached, fresh, or fresh_nosync"
             )
+
+    @dataclass
+    class Step[O]:
+        """Outcome of one control step.
+
+        Attributes:
+            nobs: Observation after the step.
+            rew: Reward.
+            term: Whether the episode terminated.
+            trun: Whether the environment truncated the episode.
+        """
+
+        nobs: O
+        rew: jax.Array
+        term: jax.Array
+        trun: jax.Array
 
     @dataclass
     class State[D, S = Any]:
@@ -212,16 +229,15 @@ class Env[Data, Obs, Act]:
         return self.task.obs(data), state
 
     def step(
-        self, key: jax.Array, state: Env.State[Data], act: Act
-    ) -> tuple[Obs, Env.State[Data], jax.Array, jax.Array, jax.Array]:
+        self, key: jax.Array, act: Act, state: Env.State[Data]
+    ) -> tuple[Env.Step[Obs], Env.State[Data]]:
         """Advance one control step under an action matching ``spec.act``.
 
         Step inside ``jax.lax.scan``, or ``jax.jit`` the step with the state donated
-        (``donate_argnums=1``) when calling it from a Python loop.
+        (``donate_argnums=2``) when calling it from a Python loop.
 
         Returns:
-            The observation after the step, the next state, the reward, whether the
-            episode terminated, and whether the environment truncated it.
+            The outcome of the step and the next state.
         """
         act = jax.tree.map(jnp.asarray, act)
         check_space(act, self.spec.act)
@@ -231,13 +247,8 @@ class Env[Data, Obs, Act]:
         term = jnp.asarray(self.task.term(prev, act, data), dtype=jnp.bool_)
         data = self.physics.detach(data)
         if self.autoreset == "off":
-            return (
-                self.task.obs(data),
-                dataclasses.replace(state, data=data),
-                rew,
-                term,
-                jnp.bool_(False),
-            )
+            out = self.Step(nobs=self.task.obs(data), rew=rew, term=term, trun=jnp.bool_(False))
+            return out, dataclasses.replace(state, data=data)
         t = state.t + 1
         limit = self.spec.max_eps_len
         trun = jnp.bool_(False) if limit is None else t >= limit
@@ -256,13 +267,13 @@ class Env[Data, Obs, Act]:
             t=jnp.where(restart, 0, t),
             done=~restart & (term | trun),
         )
-        return (
-            self.task.obs(data),
-            next_state,
-            jnp.where(restart, jnp.zeros_like(rew), rew),
-            ~restart & term,
-            ~restart & trun,
+        out = self.Step(
+            nobs=self.task.obs(data),
+            rew=jnp.where(restart, jnp.zeros_like(rew), rew),
+            term=~restart & term,
+            trun=~restart & trun,
         )
+        return out, next_state
 
     def where(
         self, done: jax.Array, reset_state: Env.State[Data], state: Env.State[Data]

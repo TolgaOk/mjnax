@@ -43,7 +43,8 @@ def reference(env: mjnax.env.Env[Any, Any, Any], keys: jax.Array, acts: jax.Arra
     state = init(jax.random.split(jax.random.key(2), WORLDS))
     t, done, out = jnp.zeros(WORLDS, jnp.int32), jnp.zeros(WORLDS, bool), []
     for key, act in zip(keys, acts, strict=True):
-        _, stepped, rew, term, _ = step(key, state, act)
+        got, stepped = step(key, act, state)
+        rew, term = got.rew, got.term
         state = where(done, init(key), stepped)
         trun = t + 1 >= LIMIT
         out.append((obs_of(state), jnp.where(done, 0.0, rew), ~done & term, ~done & trun))
@@ -64,12 +65,12 @@ def test_fresh_autoreset_matches_hand_written_loop(name, backend):
             zip(keys, acts, strict=True), expected, strict=True
         ):
             restarting = np.asarray(state.done)
-            got_obs, state, got_rew, got_term, got_trun = step(key, state, act)
+            got, state = step(key, act, state)
             resets += int(restarting.sum())
-            np.testing.assert_array_equal(got_obs, obs)
-            np.testing.assert_array_equal(got_rew, rew)
-            np.testing.assert_array_equal(got_term, term)
-            np.testing.assert_array_equal(got_trun, trun)
+            np.testing.assert_array_equal(got.nobs, obs)
+            np.testing.assert_array_equal(got.rew, rew)
+            np.testing.assert_array_equal(got.term, term)
+            np.testing.assert_array_equal(got.trun, trun)
         assert resets > WORLDS
 
 
@@ -83,19 +84,19 @@ def test_fresh_autoreset_runs_one_world_with_a_branch():
     for (key, act), (obs, rew, term, trun) in zip(
         zip(keys, acts, strict=True), expected, strict=True
     ):
-        got_obs, state, got_rew, got_term, got_trun = step(key[0], state, act[0])
-        np.testing.assert_allclose(got_obs, obs[0], rtol=1e-5, atol=1e-6)
-        np.testing.assert_allclose(got_rew, rew[0], rtol=1e-5, atol=1e-6)
-        assert bool(got_term) == bool(term[0]) and bool(got_trun) == bool(trun[0])
+        got, state = step(key[0], act[0], state)
+        np.testing.assert_allclose(got.nobs, obs[0], rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(got.rew, rew[0], rtol=1e-5, atol=1e-6)
+        assert bool(got.term) == bool(term[0]) and bool(got.trun) == bool(trun[0])
 
 
 def test_reset_step_returns_first_observation_with_zero_reward():
     env = make("gymnasium/Hopper-v5", physics.Mjx, "fresh")
     key = jax.random.key(3)
     state = dataclasses.replace(env.init(key), done=jnp.bool_(True), t=jnp.int32(5))
-    obs, state, rew, term, trun = jax.jit(env.step)(key, state, jnp.ones(3))
-    np.testing.assert_array_equal(obs, env.obs(env.init(key)))
-    assert float(rew) == 0.0 and not bool(term) and not bool(trun)
+    out, state = jax.jit(env.step)(key, jnp.ones(3), state)
+    np.testing.assert_array_equal(out.nobs, env.obs(env.init(key)))
+    assert float(out.rew) == 0.0 and not bool(out.term) and not bool(out.trun)
     assert int(state.t) == 0 and not bool(state.done)
 
 
@@ -106,14 +107,14 @@ def test_cached_autoreset_restarts_from_the_first_state():
     step = jax.jit(env.step)
     state = first
     for i in range(LIMIT):
-        _, state, _, term, trun = step(jax.random.key(i), state, jnp.zeros(3))
-        if bool(term | trun):
+        out, state = step(jax.random.key(i), jnp.zeros(3), state)
+        if bool(out.term | out.trun):
             break
     assert bool(state.done)
-    obs, state, rew, *_ = step(jax.random.key(99), state, jnp.ones(3))
-    np.testing.assert_array_equal(obs, env.obs(first))
+    out, state = step(jax.random.key(99), jnp.ones(3), state)
+    np.testing.assert_array_equal(out.nobs, env.obs(first))
     np.testing.assert_array_equal(state.data.qpos, first.data.qpos)
-    assert float(rew) == 0.0
+    assert float(out.rew) == 0.0
 
 
 @pytest.mark.parametrize(("name", "backend"), CASES)
@@ -126,8 +127,10 @@ def test_nosync_autoreset_matches_fresh(name, backend):
         state = jax.jit(jax.vmap(env.init))(jax.random.split(jax.random.key(2), WORLDS))
         rollout = []
         for key, act in zip(keys, acts, strict=True):
-            obs, state, rew, term, trun = step(key, state, act)
-            rollout.append((obs, rew, term, trun, state.t, state.done, state.data.qpos))
+            out, state = step(key, act, state)
+            rollout.append(
+                (out.nobs, out.rew, out.term, out.trun, state.t, state.done, state.data.qpos)
+            )
         rollouts.append(rollout)
     assert any(bool(done.any()) for *_, done, _ in rollouts[0])
     for ours, reference in zip(*rollouts, strict=True):
@@ -140,18 +143,18 @@ def test_off_never_truncates_or_resets():
     key = jax.random.key(5)
     state = env.init(key)
     for _ in range(LIMIT + 2):
-        _, state, _, _, trun = env.step(key, state, jnp.zeros(3))
-        assert not bool(trun)
+        out, state = env.step(key, jnp.zeros(3), state)
+        assert not bool(out.trun)
     assert int(state.t) == 0
 
 
 def test_a_cached_state_from_init_or_reset_can_be_donated():
     env = make("gymnasium/Hopper-v5", physics.Mjx, "cached")
-    step = jax.jit(env.step, donate_argnums=1)
+    step = jax.jit(env.step, donate_argnums=2)
     state = env.init(jax.random.key(7))
-    _, state, *_ = step(jax.random.key(8), state, jnp.zeros(3))
+    _, state = step(jax.random.key(8), jnp.zeros(3), state)
     _, state = env.reset(jax.random.key(9), state)
-    _, state, *_ = step(jax.random.key(10), state, jnp.zeros(3))
+    _, state = step(jax.random.key(10), jnp.zeros(3), state)
     np.testing.assert_array_equal(
         state.first.qpos, env.reset(jax.random.key(9), state)[1].data.qpos
     )
@@ -257,8 +260,8 @@ def test_where_without_scratch_buffers_steps_exactly(name, backend, autoreset):
         state = jax.jit(jax.vmap(candidate.init))(init)
         rollout = []
         for key, act in zip(keys, acts, strict=True):
-            obs, state, rew, *_ = step(key, state, act)
-            rollout.append((obs, rew, state.data.qpos, state.data.qvel))
+            out, state = step(key, act, state)
+            rollout.append((out.nobs, out.rew, state.data.qpos, state.data.qvel))
         outs.append(rollout)
     for ours, reference in zip(*outs, strict=True):
         for a, b in zip(ours, reference, strict=True):
@@ -271,7 +274,7 @@ def test_every_leaf_of_a_batch_of_states_has_the_world_axis(name, backend, autor
     env = make(name, backend, autoreset)
     keys, acts = inputs(env)
     state = jax.jit(jax.vmap(env.init))(jax.random.split(jax.random.key(3), WORLDS))
-    _, stepped, *_ = jax.jit(jax.vmap(env.step))(keys[0], state, acts[0])
+    _, stepped = jax.jit(jax.vmap(env.step))(keys[0], acts[0], state)
     for leaf in jax.tree.leaves((state, stepped)):
         assert leaf.shape[:1] == (WORLDS,)
 
@@ -289,10 +292,10 @@ def test_a_plain_select_of_states_steps_as_where(name, backend):
     picked = jax.jit(jax.vmap(env.where))(done, a, b)
     step = jax.jit(jax.vmap(env.step))
     for key, act in zip(keys[:3], acts[:3], strict=True):
-        obs, plain, rew, *_ = step(key, plain, act)
-        expected_obs, picked, expected_rew, *_ = step(key, picked, act)
-        np.testing.assert_array_equal(obs, expected_obs)
-        np.testing.assert_array_equal(rew, expected_rew)
+        out, plain = step(key, act, plain)
+        expected, picked = step(key, act, picked)
+        np.testing.assert_array_equal(out.nobs, expected.nobs)
+        np.testing.assert_array_equal(out.rew, expected.rew)
 
 
 @pytest.mark.parametrize(
@@ -324,8 +327,8 @@ def test_detached_state_steps_exactly_as_the_physics_data(name, backend):
     def ours(keys: jax.Array, acts: jax.Array) -> Any:
         def body(state: Any, xs: Any) -> tuple[Any, Any]:
             key, act = xs
-            obs, state, rew, *_ = jax.vmap(env.step)(key, state, act)
-            return state, (obs, rew, state.data.qpos, state.data.qvel)
+            out, state = jax.vmap(env.step)(key, act, state)
+            return state, (out.nobs, out.rew, state.data.qpos, state.data.qvel)
 
         return jax.lax.scan(body, jax.vmap(env.init)(init), (keys, acts))[1]
 

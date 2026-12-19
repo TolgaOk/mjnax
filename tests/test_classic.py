@@ -43,7 +43,7 @@ def test_registered_env_matches_spec(name):
     env = registry.make(name)
     key = jax.random.key(0)
     obs, state = env.reset(key, env.init(key))
-    nobs, *_ = jax.jit(env.step)(key, state, zero_action(env))
+    nobs = jax.jit(env.step)(key, zero_action(env), state)[0].nobs
     check_space(obs, env.spec.obs)
     check_space(nobs, env.spec.obs)
     assert np.all(np.asarray(obs) >= box(env.spec.obs).low)
@@ -64,7 +64,7 @@ def test_reward_is_vertical_alignment_after_step(name, upright, hanging):
     env = registry.make(name)
     zeros = [0.0] * len(upright)
     for qpos, expected in ((upright, 1.0), (hanging, -1.0)):
-        _, _, rew, _, _ = env.step(jax.random.key(0), at_pose(env, qpos, zeros), zero_action(env))
+        rew = env.step(jax.random.key(0), zero_action(env), at_pose(env, qpos, zeros))[0].rew
         assert np.isclose(float(rew), expected, atol=0.05)
 
 
@@ -92,8 +92,8 @@ def test_one_hot_action_selects_evenly_spaced_control(discrete, continuous):
     key = jax.random.key(0)
     step_d_fn, step_c_fn = jax.jit(env_d.step), jax.jit(env_c.step)
     for index, ctrl in enumerate((-1.0, 0.0, 1.0)):
-        _, _, rew_d, _, _ = step_d_fn(key, env_d.init(key), jax.nn.one_hot(index, 3))
-        _, _, rew_c, _, _ = step_c_fn(key, env_c.init(key), jnp.array([ctrl]))
+        rew_d = step_d_fn(key, jax.nn.one_hot(index, 3), env_d.init(key))[0].rew
+        rew_c = step_c_fn(key, jnp.array([ctrl]), env_c.init(key))[0].rew
         np.testing.assert_allclose(rew_d, rew_c, atol=1e-6)
 
 
