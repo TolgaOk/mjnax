@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import chex
 import jax
@@ -39,6 +39,22 @@ class Physics[Data, Snapshot = Any](Protocol):
     def snapshot(self, data: Data, /) -> Snapshot: ...
     def detach(self, data: Data, /) -> Data: ...
     def attach(self, data: Data, /) -> Data: ...
+
+
+@runtime_checkable
+class StepOrInit[Data](Protocol):
+    """Physics that steps a world or inits it at a start, running only the branch taken."""
+
+    def step_or_init(
+        self,
+        data: Data,
+        ctrl: chex.Array,
+        nstep: int,
+        done: jax.Array,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        /,
+    ) -> Data: ...
 
 
 class Backend[Data](Protocol):
@@ -166,6 +182,10 @@ class Env[Data, Obs, Act]:
     - with ``"nosync"``, on every step for every world, keeping it where needed, without
       waiting for the device, which suits Python loops. Results equal ``"sync"``.
 
+    On a backend with ``step_or_init``, a fresh restart whose ``task.reset`` draws a start
+    and inits it once runs inside the step instead: a restarting world is initialized
+    rather than stepped, with equal results.
+
     Type parameters:
         Data: Physics data threaded through steps.
         Obs: Observation pytree.
@@ -287,7 +307,14 @@ class Env[Data, Obs, Act]:
         act = jax.tree.map(jnp.asarray, act)
         check_space(act, self.spec.act)
         prev = self.physics.attach(state.data)
-        data = self.physics.step(prev, self.task.ctrl(act), self.task.frame_skip)
+        ctrl = self.task.ctrl(act)
+        fused = None
+        if self.autoreset != "off" and self.restart == "fresh":
+            fused = self._fused(key, prev, ctrl, state.done)
+        if fused is None:
+            data = self.physics.step(prev, ctrl, self.task.frame_skip)
+        else:
+            data = fused[0]
         rew = self.task.reward(prev, act, data)
         term = jnp.asarray(self.task.term(prev, act, data), dtype=jnp.bool_)
         data = self.physics.detach(data)
@@ -301,6 +328,8 @@ class Env[Data, Obs, Act]:
             if state.first is None:
                 raise ValueError("restart='cached' needs a state from init of this env")
             data = self.physics.where(state.done, state.first, data)
+        elif fused is not None:
+            data = self.physics.where(state.done, fused[1], data)
         elif self.autoreset == "sync":
             data = self._reset_done(key, state.done, data)
         else:
@@ -357,6 +386,27 @@ class Env[Data, Obs, Act]:
             return None
         return jax.tree.map(jnp.copy, self.physics.snapshot(data))
 
+    def _fused(
+        self, key: jax.Array, prev: Data, ctrl: jax.Array, done: jax.Array
+    ) -> tuple[Data, Data] | None:
+        """The step of a world fused with its fresh restart, or ``None`` if it cannot fuse.
+
+        Runs ``task.reset`` on physics whose ``init`` steps the world, or inits it at the
+        drawn start if ``done``. Returns that data and the reset built on it, which equals
+        ``task.reset`` where ``done``. Fuses only if the backend has ``step_or_init`` and
+        the reset inits exactly once and never steps.
+        """
+        if not isinstance(self.physics, StepOrInit):
+            return None
+        proxy = _FusedPhysics(self.physics, prev, ctrl, self.task.frame_skip, done)
+        try:
+            fresh = self.task.reset(key, cast(Physics[Data], proxy))
+        except _NotFused:
+            return None
+        if proxy.data is None:
+            return None
+        return proxy.data, fresh
+
     def _reset_done(self, key: jax.Array, done: jax.Array, data: Data) -> Data:
         """Replace ``data`` by a fresh reset if ``done``.
 
@@ -412,3 +462,45 @@ class Env[Data, Obs, Act]:
             return treedef.unflatten(out), treedef.unflatten(out_flags)
 
         return reset_done(key, done, data)
+
+
+class _NotFused(Exception):
+    """Raised while tracing a reset that cannot run inside the step."""
+
+
+class _FusedPhysics:
+    """Physics for ``task.reset`` whose ``init`` steps a world or inits it if ``done``.
+
+    Every other attribute is the backend's. ``init`` may run once; ``step`` and a second
+    ``init`` raise ``_NotFused``.
+    """
+
+    def __init__(
+        self, physics: Any, prev: Any, ctrl: jax.Array, nstep: int, done: jax.Array
+    ) -> None:
+        """Keep the step that ``init`` fuses with."""
+        self.physics, self.prev, self.ctrl, self.nstep, self.done = (
+            physics,
+            prev,
+            ctrl,
+            nstep,
+            done,
+        )
+        self.data: Any = None
+
+    def __getattr__(self, name: str) -> Any:
+        """The backend's attribute."""
+        return getattr(self.physics, name)
+
+    def init(self, qpos: chex.Array, qvel: chex.Array) -> Any:
+        """Step the world, or init it at ``qpos`` and ``qvel`` if ``done``."""
+        if self.data is not None:
+            raise _NotFused
+        self.data = self.physics.step_or_init(
+            self.prev, self.ctrl, self.nstep, self.done, qpos, qvel
+        )
+        return self.data
+
+    def step(self, *args: Any) -> Any:
+        """Stepping inside a reset cannot fuse."""
+        raise _NotFused

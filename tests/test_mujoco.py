@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import jax
@@ -27,10 +28,10 @@ def act_shape(env: mx.Env[Any, Any, Any]) -> tuple[int, ...]:
     return env.spec.act.shape
 
 
-def rollout(env: mx.Env[Any, Any, Any], step: Any, init: Any) -> list[Any]:
+def rollout(env: mx.Env[Any, Any, Any], step: Any, init: Any, steps: int = STEPS) -> list[Any]:
     """Observations, rewards, flags, and full data of a random-action rollout with resets."""
-    keys = jax.random.split(jax.random.key(0), (STEPS, WORLDS))
-    acts = jax.random.uniform(jax.random.key(1), (STEPS, WORLDS, *act_shape(env)), minval=-1)
+    keys = jax.random.split(jax.random.key(0), (steps, WORLDS))
+    acts = jax.random.uniform(jax.random.key(1), (steps, WORLDS, *act_shape(env)), minval=-1)
     state, out = init(jax.random.split(jax.random.key(2), WORLDS)), []
     for key, act in zip(keys, acts, strict=True):
         res, state = step(key, act, state)
@@ -98,3 +99,42 @@ def test_step_or_init_runs_the_branch_of_each_world():
     stepped = jax.vmap(lambda d, c: phys.step(d, c, nstep))(data, ctrl)
     fresh = jax.vmap(phys.init)(start.qpos, start.qvel)
     assert_bits_equal(fused, jax.vmap(phys.where)(done, fresh, stepped))
+
+
+class Unfused:
+    """The C backend without ``step_or_init``, so that restarts run after the step."""
+
+    def __init__(self, physics: Any) -> None:
+        self._physics = physics
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "step_or_init":
+            raise AttributeError(name)
+        return getattr(self._physics, name)
+
+
+FUSED = {
+    "gymnasium/Hopper-v5": True,
+    "playground/FingerTurnEasy": True,
+    "playground/ReacherEasy": True,
+    "playground/FishSwim": True,
+    "playground/CheetahRun": False,
+}
+
+
+@pytest.mark.parametrize("autoreset", ["sync", "nosync"])
+@pytest.mark.parametrize("name", FUSED)
+def test_fused_restarts_equal_restarts_after_the_step(name, autoreset):
+    env = mx.make(name, autoreset=autoreset, backend=physics.Mujoco)
+    env = dataclasses.replace(env, spec=dataclasses.replace(env.spec, max_eps_len=4))
+    plain = dataclasses.replace(env, physics=Unfused(env.physics))
+    one = env.init(jax.random.key(0))
+    ctrl = env.task.ctrl(jnp.zeros(act_shape(env)))
+    fused = env._fused(jax.random.key(1), one.data, ctrl, jnp.bool_(True))
+    assert (fused is not None) == FUSED[name]
+    results = [
+        rollout(e, jax.jit(jax.vmap(e.step)), jax.jit(jax.vmap(e.init)), steps=12)
+        for e in (env, plain)
+    ]
+    assert sum(int(jnp.sum(term | trun)) for _, _, term, trun, _ in results[0]) > 0
+    assert_bits_equal(*results)
