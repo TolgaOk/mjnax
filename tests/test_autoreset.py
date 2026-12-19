@@ -207,7 +207,7 @@ def test_unknown_autoreset_is_rejected():
 
 @dataclasses.dataclass(frozen=True)
 class FullWhere:
-    """MJX physics whose ``where`` selects every buffer of the native data."""
+    """MJX physics whose ``where`` selects every buffer of the detached data."""
 
     inner: Any
 
@@ -225,10 +225,16 @@ class FullWhere:
         return self.inner.replace(data, **fields)
 
     def where(self, done: jax.Array, fresh: Any, data: Any) -> Any:
-        return physics._mjx_view(data.native.where(done, fresh.native))
+        return jax.tree.map(lambda x, y: jnp.where(done, x, y), self.detach(fresh), data)
 
     def snapshot(self, data: Any) -> Any:
-        return data
+        return self.detach(data)
+
+    def detach(self, data: Any) -> Any:
+        return self.inner.detach(data)
+
+    def attach(self, data: Any) -> Any:
+        return self.inner.attach(data)
 
 
 @pytest.mark.parametrize("autoreset", ["fresh", "fresh_nosync", "cached"])
@@ -257,3 +263,71 @@ def test_where_without_scratch_buffers_steps_exactly(name, backend, autoreset):
     for ours, reference in zip(*outs, strict=True):
         for a, b in zip(ours, reference, strict=True):
             np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("autoreset", ["off", "cached", "fresh", "fresh_nosync"])
+@pytest.mark.parametrize(("name", "backend"), CASES)
+def test_every_leaf_of_a_batch_of_states_has_the_world_axis(name, backend, autoreset):
+    env = make(name, backend, autoreset)
+    keys, acts = inputs(env)
+    state = jax.jit(jax.vmap(env.init))(jax.random.split(jax.random.key(3), WORLDS))
+    _, stepped, *_ = jax.jit(jax.vmap(env.step))(keys[0], state, acts[0])
+    for leaf in jax.tree.leaves((state, stepped)):
+        assert leaf.shape[:1] == (WORLDS,)
+
+
+@pytest.mark.parametrize(("name", "backend"), CASES)
+def test_a_plain_select_of_states_steps_as_where(name, backend):
+    """Select worlds with ``jnp.where`` on every leaf of the batch, outside ``vmap``."""
+    env = make(name, backend, "off")
+    keys, acts = inputs(env)
+    init = jax.jit(jax.vmap(env.init))
+    a = init(jax.random.split(jax.random.key(4), WORLDS))
+    b = init(jax.random.split(jax.random.key(5), WORLDS))
+    done = jnp.arange(WORLDS) % 2 == 0
+    plain = jax.tree.map(lambda x, y: jnp.where(done.reshape(-1, *[1] * (x.ndim - 1)), x, y), a, b)
+    picked = jax.jit(jax.vmap(env.where))(done, a, b)
+    step = jax.jit(jax.vmap(env.step))
+    for key, act in zip(keys[:3], acts[:3], strict=True):
+        obs, plain, rew, *_ = step(key, plain, act)
+        expected_obs, picked, expected_rew, *_ = step(key, picked, act)
+        np.testing.assert_array_equal(obs, expected_obs)
+        np.testing.assert_array_equal(rew, expected_rew)
+
+
+@pytest.mark.parametrize(
+    ("name", "backend"),
+    [
+        ("gymnasium/Hopper-v5", physics.Mjx),
+        ("gymnasium/Hopper-v5", physics.Mujoco),
+        ("playground/FingerSpin", None),
+        ("playground/HumanoidRun", None),
+    ],
+)
+def test_detached_state_steps_exactly_as_the_physics_data(name, backend):
+    """Stepping from detached data equals stepping the full data it was detached from."""
+    env = make(name, backend, "off")
+    phys, task = env.physics, env.task
+    keys, acts = inputs(env)
+    init = jax.random.split(jax.random.key(2), WORLDS)
+
+    @jax.jit
+    def direct(acts: jax.Array) -> Any:
+        def body(data: Any, act: jax.Array) -> tuple[Any, Any]:
+            nxt = jax.vmap(lambda d, a: phys.step(d, task.ctrl(a), task.frame_skip))(data, act)
+            rew = jax.vmap(task.reward)(data, act, nxt)
+            return nxt, (jax.vmap(task.obs)(nxt), rew, nxt.qpos, nxt.qvel)
+
+        return jax.lax.scan(body, jax.vmap(lambda k: task.reset(k, phys))(init), acts)[1]
+
+    @jax.jit
+    def ours(keys: jax.Array, acts: jax.Array) -> Any:
+        def body(state: Any, xs: Any) -> tuple[Any, Any]:
+            key, act = xs
+            obs, state, rew, *_ = jax.vmap(env.step)(key, state, act)
+            return state, (obs, rew, state.data.qpos, state.data.qvel)
+
+        return jax.lax.scan(body, jax.vmap(env.init)(init), (keys, acts))[1]
+
+    for a, b in zip(ours(keys, acts), direct(acts), strict=True):
+        np.testing.assert_array_equal(a, b)

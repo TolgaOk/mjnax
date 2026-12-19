@@ -393,6 +393,8 @@ class Mjx:
         replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
         snapshot: Keep the state that ``where`` restarts a world from.
+        detach: Drop the buffers that the worlds of a batch share.
+        attach: Restore them for a step.
     """
 
     solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
@@ -461,6 +463,14 @@ class Mjx:
         """The state that ``where`` restarts a world from, without scratch buffers."""
         return _mjx_snapshot(data)
 
+    def detach(self, data: Data[mjx.Data]) -> Data[mjx.Data]:
+        """The data to carry between steps: all of it, since every buffer is of one world."""
+        return data
+
+    def attach(self, data: Data[mjx.Data]) -> Data[mjx.Data]:
+        """Steppable data from carried data: the data itself."""
+        return data
+
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class MjxWarp:
@@ -487,6 +497,8 @@ class MjxWarp:
         replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
         snapshot: Keep the state that ``where`` restarts a world from.
+        detach: Drop the buffers that the worlds of a batch share.
+        attach: Restore them for a step.
     """
 
     solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
@@ -566,6 +578,59 @@ class MjxWarp:
         """The state that ``where`` restarts a world from, without scratch buffers."""
         return _mjx_snapshot(data)
 
+    def detach(self, data: Data[mjx.Data]) -> Data[mjx.Data]:
+        """The data to carry between steps, without the buffers all worlds share.
+
+        The shared buffers hold contacts and their counts, which the next step recomputes
+        before reading. Without them, every leaf of a batch of data has the world axis.
+        """
+        outer, inner = self._shared
+        native = data.native
+        return _mjx_view(
+            native.replace(
+                **dict.fromkeys(outer), _impl=native._impl.replace(**dict.fromkeys(inner))
+            )
+        )
+
+    def attach(self, data: Data[mjx.Data]) -> Data[mjx.Data]:
+        """Steppable data from carried data, with the shared buffers of one allocation.
+
+        The buffers are copies, unbatched under ``vmap`` as the worlds of a batch share them.
+        """
+        outer, inner = self._shared
+        blank, native = self._blank, data.native
+        values = {n: jnp.copy(getattr(blank, n)) for n in outer}
+        impl = {n: jnp.copy(getattr(blank._impl, n)) for n in inner}
+        return _mjx_view(native.replace(**values, _impl=native._impl.replace(**impl)))
+
+    @functools.cached_property
+    def _shared(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Fields of the native data and of its implementation that all worlds share.
+
+        A shared buffer keeps its shape whatever the number of worlds of a batch.
+        """
+
+        def native(worlds: int) -> mjx.Data:
+            qpos = jnp.zeros((worlds, self.mj_model.nq))
+            qvel = jnp.zeros((worlds, self.mj_model.nv))
+            return jax.eval_shape(jax.vmap(lambda q, v: self.init(q, v).native), qpos, qvel)
+
+        two, three = native(2), native(3)
+
+        def shared(a: Any, b: Any) -> frozenset[str]:
+            names = (f.name for f in dataclasses.fields(a) if f.name != "_impl")
+            return frozenset(
+                name
+                for name in names
+                if (x := jax.tree.leaves(getattr(a, name)))
+                and all(
+                    isinstance(u, jax.ShapeDtypeStruct) and u.shape == v.shape
+                    for u, v in zip(x, jax.tree.leaves(getattr(b, name)), strict=True)
+                )
+            )
+
+        return shared(two, three), shared(two._impl, three._impl)
+
 
 def _device_to_bits(value: chex.Array, dtype: np.dtype) -> jax.Array:
     """Bits of ``value`` at ``dtype`` as ``uint32`` words along a new last axis.
@@ -622,6 +687,8 @@ class Mujoco:
         replace: Write state fields without recomputing derived quantities.
         where: Select between fresh and running data of one world.
         snapshot: Keep the state that ``where`` restarts a world from.
+        detach: Drop the buffers that the worlds of a batch share.
+        attach: Restore them for a step.
 
     Raises:
         ValueError: If the engine compiles a constant that tasks read differently.
@@ -803,6 +870,14 @@ class Mujoco:
             mj_data.ctrl[:] = ctrl
             self._advance(mj_data, nstep)
             return self._export(mj_data)
+
+    def detach(self, data: Data[jax.Array]) -> Data[jax.Array]:
+        """The data to carry between steps: all of it, since every buffer is of one world."""
+        return data
+
+    def attach(self, data: Data[jax.Array]) -> Data[jax.Array]:
+        """Steppable data from carried data: the data itself."""
+        return data
 
 
 def create(
