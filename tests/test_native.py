@@ -231,3 +231,21 @@ def test_a_large_batch_runs_on_the_pool_threads_only(tmp_path):
         timeout=900,
     )
     assert int(done.stdout.split()[-1]) < 200
+
+
+def test_contexts_are_freed_with_their_owners_and_executables():
+    lib = native._loaded().lib
+    xml = '<mujoco model="freed"><worldbody><body><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+    start = lib.mjnax_context_count()
+    one = physics.Mujoco(structs.MjModel.from_xml_string(xml))
+    two = physics.Mujoco(structs.MjModel.from_xml_string(xml))
+    qpos, qvel = jnp.zeros((4, 7)).at[:, 3].set(1.0), jnp.zeros((4, 6))
+    init_one, init_two = jax.jit(jax.vmap(one.init)), jax.jit(jax.vmap(two.init))
+    jax.block_until_ready((init_one(qpos, qvel), init_two(qpos, qvel)))
+    assert lib.mjnax_context_count() == start + 1
+    del one, init_one
+    gc.collect()
+    assert lib.mjnax_context_count() == start + 1
+    del two, init_two
+    gc.collect()
+    assert lib.mjnax_context_count() == start

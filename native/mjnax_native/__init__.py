@@ -286,7 +286,13 @@ def call(
     """
     dtype = jnp.result_type(*inputs)
     outs = tuple((tuple(shape), np.dtype(dtype).name) for shape in shapes)
-    return _p.bind(*inputs, context=ctx, op=op, nstep=nstep, outs=outs)
+    _live[ctx.key] = ctx
+    return _p.bind(*inputs, key=ctx.key, op=op, nstep=nstep, outs=outs)
+
+
+# Live contexts by key. Primitive parameters hold only the key, since JAX caches keep
+# parameters alive; executables hold the context through a keepalive instead.
+_live: weakref.WeakValueDictionary[tuple[int, int], Context] = weakref.WeakValueDictionary()
 
 
 _p = Primitive("mjnax_mujoco")
@@ -295,7 +301,7 @@ dispatch.simple_impl(_p)
 
 
 @_p.def_abstract_eval
-def _abstract(*args: Any, context: Context, op: int, nstep: int, outs: Any) -> list[Any]:
+def _abstract(*args: Any, key: tuple[int, int], op: int, nstep: int, outs: Any) -> list[Any]:
     """Output avals from the declared shapes."""
     return [jax.core.ShapedArray(shape, np.dtype(dtype)) for shape, dtype in outs]
 
@@ -316,11 +322,17 @@ batching.primitive_batchers[_p] = _batch
 
 
 def _lower(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
-    """Keep the context alive with the executable and lower to the FFI target."""
-    context = params["context"]
+    """Keep the context alive with the executable and lower to the FFI target.
+
+    Raises:
+        RuntimeError: If no context of the key is alive.
+    """
+    context = _live.get(params["key"])
+    if context is None:
+        raise RuntimeError("mjnax-native: the context of this call is gone")
     ctx.module_context.add_keepalive(context)
     rule = jax.ffi.ffi_lowering(TARGET)
-    key_hi, key_lo = context.key
+    key_hi, key_lo = params["key"]
     return rule(
         ctx,
         *operands,
