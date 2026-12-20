@@ -54,6 +54,9 @@ struct Api {
   decltype(&mj_step) step = nullptr;
   decltype(&mj_rnePostConstraint) rne_post_constraint = nullptr;
   SetTlsLogHandler set_tls_log_handler = nullptr;
+  decltype(&mj_stateSize) state_size = nullptr;
+  decltype(&mj_getState) get_state = nullptr;
+  decltype(&mj_setState) set_state = nullptr;
   // Process globals that must keep one of two values given at init: a callback
   // set there later could run Python on a native thread without the GIL.
   struct Fixed {
@@ -130,6 +133,9 @@ struct Context {
   bool contact_forces = false;
   std::vector<mjData*> scratch;  // one per worker, made by that worker
   int64_t owners = 0;
+  // Integration state of a reset mjData; restoring it restarts a world exactly, since
+  // every other mjData field is a function of it. Empty where that does not hold.
+  std::vector<mjtNum> initial;
 
   ~Context() {
     for (mjData* d : scratch) {
@@ -258,6 +264,21 @@ void Store(const mjData* d, const mjModel* m, const Field& f, T* dst) {
   for (int j = 0; j < n; ++j) dst[j] = static_cast<T>(src[j]);
 }
 
+// Restart scratch data as mj_resetData does, restoring only the integration state and
+// zeroing the outputs that a call may not compute: cfrc_ext without mj_rnePostConstraint,
+// and sensordata with sensors disabled. Every other output is in the state or computed.
+void Restart(const Context* ctx, mjData* d) {
+  const mjModel* m = ctx->model;
+  if (ctx->initial.empty()) {
+    g_api->reset_data(m, d);
+    return;
+  }
+  g_api->set_state(m, d, ctx->initial.data(), mjSTATE_INTEGRATION);
+  std::memset(d->warning, 0, sizeof(d->warning));
+  std::memset(d->cfrc_ext, 0, sizeof(mjtNum) * 6 * m->nbody);
+  std::memset(d->sensordata, 0, sizeof(mjtNum) * m->nsensordata);
+}
+
 // One world, in a frame without objects that need destruction, since an error
 // longjmps out of MuJoCo back to the setjmp in RunWorld.
 template <typename T>
@@ -265,7 +286,7 @@ void World(const Job& job, mjData* d, int64_t i) {
   const mjModel* m = job.ctx->model;
   const T* const* in = reinterpret_cast<const T* const*>(job.in);
   T* const* out = reinterpret_cast<T* const*>(job.out);
-  g_api->reset_data(m, d);
+  Restart(job.ctx, d);
   bool init = job.op == kInit;
   int base = 0;
   if (job.op == kStepOrInit) {
@@ -308,6 +329,8 @@ bool RunWorld(const Job& job, mjData* d, int64_t i) {
     ok = false;
   }
   g_api->set_tls_log_handler(prev_handler);
+  // An error leaves the stack and arena marked; a full reset clears them.
+  if (!ok) g_api->reset_data(job.ctx->model, d);
   tls_jmp = prev_jmp;
   return ok;
 }
@@ -511,6 +534,9 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* c
   api->step = reinterpret_cast<decltype(api->step)>(fns[6]);
   api->rne_post_constraint = reinterpret_cast<decltype(api->rne_post_constraint)>(fns[7]);
   api->set_tls_log_handler = reinterpret_cast<SetTlsLogHandler>(fns[8]);
+  api->state_size = reinterpret_cast<decltype(api->state_size)>(fns[9]);
+  api->get_state = reinterpret_cast<decltype(api->get_state)>(fns[10]);
+  api->set_state = reinterpret_cast<decltype(api->set_state)>(fns[11]);
   for (int k = 0; k < nfixed; ++k) api->fixed.push_back({fixed[k], values[k], also[k]});
   g_api = api;
 #if !defined(_WIN32)
@@ -541,6 +567,17 @@ MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* mo
       return 2;
     }
     ctx->contact_forces = contact_forces != 0;
+    // Sleep and IPC keep bookkeeping outside the integration state.
+    if ((ctx->model->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) == 0) {
+      mjData* d = g_api->make_data(ctx->model);
+      if (d == nullptr) {
+        g_registry->contexts.erase(key);
+        return 2;
+      }
+      ctx->initial.resize(g_api->state_size(ctx->model, mjSTATE_INTEGRATION));
+      g_api->get_state(ctx->model, d, ctx->initial.data(), mjSTATE_INTEGRATION);
+      g_api->delete_data(d);
+    }
     slot = ctx;
   }
   ++slot->owners;

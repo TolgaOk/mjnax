@@ -153,6 +153,45 @@ def test_a_mujoco_error_in_a_world_raises_and_the_next_call_works():
     assert_bits_equal(rollout(env, steps=2), rollout(python, steps=2))
 
 
+ERRORS_SCRIPT = """
+import dataclasses, jax, jax.numpy as jnp, numpy as np
+from mujoco import _structs as structs
+from mjnax.env import physics
+boxes = "".join(
+    f'<body pos="{i} 0 1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>' for i in range(10)
+)
+xml = f'<mujoco><size memory="16K"/><worldbody>{boxes}<geom type="plane" size="50 50 .1"/>'
+model = structs.MjModel.from_xml_string(xml + "</worldbody></mujoco>")
+small = physics.Mujoco(model)
+init = jax.jit(small.init)
+qvel = jnp.zeros(60)
+for _ in range(6):
+    try:
+        jax.block_until_ready(init(jnp.tile(jnp.array([0, 0, 0.05, 1, 0, 0, 0.0]), 10), qvel))
+    except Exception:
+        pass
+qpos = np.asarray(model.qpos0).copy()
+qpos[2::7] = 0.09
+native = init(jnp.asarray(qpos), qvel)
+python = jax.jit(dataclasses.replace(small, native=False).init)(jnp.asarray(qpos), qvel)
+same = all(np.array_equal(a, b) for a, b in zip(jax.tree.leaves(native), jax.tree.leaves(python)))
+print(same)
+"""
+
+
+def test_worlds_after_mujoco_errors_on_the_same_data_step_exactly():
+    env = {**os.environ, "MJNAX_NTHREAD": "1"}
+    done = subprocess.run(
+        [sys.executable, "-c", ERRORS_SCRIPT],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+    )
+    assert done.stdout.split()[-1] == "True"
+
+
 def test_a_callback_set_before_tracing_uses_the_python_path():
     env, python = pair("gymnasium/Hopper-v5")
     callbacks.set_mjcb_control(lambda m, d: None)
@@ -262,3 +301,26 @@ def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
         assert_bits_equal(rollout(env, steps=2), rollout(python, steps=2))
     finally:
         timer.value = None
+
+
+def test_a_world_after_one_that_fell_asleep_steps_exactly():
+    boxes = "".join(
+        f'<body pos="{i} 0 .1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
+        for i in range(3)
+    )
+    xml = (
+        '<mujoco><option><flag sleep="enable"/></option><worldbody>'
+        f'{boxes}<geom type="plane" size="5 5 .1"/></worldbody></mujoco>'
+    )
+    model = structs.MjModel.from_xml_string(xml)
+    qpos = jnp.asarray(model.qpos0)
+    moving = jnp.zeros(model.nv).at[2::6].set(1.0)
+
+    def run(p):
+        rest = p.step(p.init(qpos, jnp.zeros(model.nv)), jnp.zeros(0), 300)
+        return rest, p.step(p.init(qpos, moving), jnp.zeros(0), 100)
+
+    sim = physics.Mujoco(model)
+    native = run(sim)
+    python = run(dataclasses.replace(sim, native=False))
+    assert_bits_equal(native, python)

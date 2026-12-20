@@ -78,6 +78,9 @@ FUNCTIONS = (
     "mj_step",
     "mj_rnePostConstraint",
     "_mjPRIVATE_setTlsLogHandler",
+    "mj_stateSize",
+    "mj_getState",
+    "mj_setState",
 )
 FIXED = (
     "mju_user_malloc",
