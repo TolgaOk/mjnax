@@ -351,3 +351,63 @@ def test_subnormal_numbers_step_as_the_python_path(x64):
         assert_bits_equal(native, reference)
         values = np.abs(np.asarray(reference.qvel))
         assert ((values > 0) & (values < tiny)).any()
+
+
+FORK_SCRIPT = """
+import ctypes, os, sys, numpy as np, jax, jax.numpy as jnp
+from mujoco import _structs as structs
+from mjnax.env import physics
+import mjnax_native as native
+
+model = structs.MjModel.from_xml_string(sys.argv[1])
+sim = physics.Mujoco(model)
+n = 64
+qpos, qvel = np.zeros((n, model.nq)), np.linspace(-1, 1, n * model.nv).reshape(n, model.nv)
+jax.block_until_ready(jax.jit(jax.vmap(sim.init))(jnp.asarray(qpos), jnp.asarray(qvel)))
+ctx = native.context(sim, model, False)
+lib = native._loaded().lib
+lib.mjnax_run_batch.argtypes = [ctypes.c_int64] * 5 + [ctypes.c_void_p] * 2
+data = structs.MjData(model)
+names = ["qacc_warmstart" if name == "native" else name for name in native.OUTPUTS]
+sizes = [1 if name == "time" else np.asarray(getattr(data, name)).size for name in names]
+
+
+def run():
+    outs = [np.zeros((n, size)) for size in sizes]
+    ins = (ctypes.c_void_p * 2)(qpos.ctypes.data, qvel.ctypes.data)
+    ptrs = (ctypes.c_void_p * len(outs))(*[out.ctypes.data for out in outs])
+    assert lib.mjnax_run_batch(*ctx.key, native.INIT, 0, n, ins, ptrs) == 0
+    return np.concatenate([out.ravel() for out in outs])
+
+
+parent = run()
+read, write = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.write(write, run().tobytes())
+    os._exit(0)
+os.close(write)
+chunks = []
+while chunk := os.read(read, 1 << 16):
+    chunks.append(chunk)
+os.waitpid(pid, 0)
+child = np.frombuffer(b"".join(chunks))
+print(native.threads() > 1 and np.array_equal(parent, child))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs fork")
+def test_a_forked_child_runs_batches_on_a_new_pool():
+    xml = (
+        '<mujoco><worldbody><body><freejoint/><geom size=".1"/></body>'
+        '<geom type="plane" size="5 5 .1"/></worldbody></mujoco>'
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", FORK_SCRIPT, xml],
+        env={**os.environ, "MJNAX_NTHREAD": "4"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    )
+    assert done.stdout.split()[-1] == "True"
