@@ -218,7 +218,6 @@ struct Job {
   bool f64 = true;
   const void* const* in = nullptr;
   void* const* out = nullptr;
-  std::fenv_t fenv;
   std::atomic<int64_t> next{0};
   std::atomic<bool> failed{false};
   std::mutex error_mu;
@@ -335,8 +334,10 @@ bool RunWorld(const Job& job, mjData* d, int64_t i) {
   return ok;
 }
 
+// Runs in the default floating-point environment, as C MuJoCo does: XLA executes with
+// subnormals flushed to zero, which would change the physics.
 void RunChunks(Job& job, int worker) {
-  std::fesetenv(&job.fenv);
+  std::fesetenv(FE_DFL_ENV);
   Context* ctx = job.ctx;
   mjData*& d = ctx->scratch[worker];
   if (d == nullptr) d = g_api->make_data(ctx->model);
@@ -415,8 +416,10 @@ std::string RunBatch(Context* ctx, int64_t op, int64_t nstep, int64_t size, bool
   job.chunk = std::max<int64_t>(1, size / (static_cast<int64_t>(pool->size) * 32));
   int64_t chunks = (size + job.chunk - 1) / job.chunk;
   job.workers = static_cast<int>(std::min<int64_t>(pool->size, chunks));
-  std::fegetenv(&job.fenv);
+  std::fenv_t caller;
+  std::fegetenv(&caller);
   pool->Run(&job);
+  std::fesetenv(&caller);
   return job.failed ? job.error : std::string();
 }
 

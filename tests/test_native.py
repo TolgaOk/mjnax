@@ -324,3 +324,30 @@ def test_a_world_after_one_that_fell_asleep_steps_exactly():
     native = run(sim)
     python = run(dataclasses.replace(sim, native=False))
     assert_bits_equal(native, python)
+
+
+DAMPED = (
+    '<mujoco><option gravity="0 0 0"/><worldbody><body><joint type="hinge" damping=".5"/>'
+    '<geom type="capsule" size=".05" fromto="0 0 0 0 0 1"/></body></worldbody></mujoco>'
+)
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_subnormal_numbers_step_as_the_python_path(x64):
+    with jax.enable_x64(x64):
+        model = structs.MjModel.from_xml_string(DAMPED)
+        sim = physics.Mujoco(model)
+        python = dataclasses.replace(sim, native=False)
+        dtype = jnp.result_type(float)
+        tiny = np.finfo(dtype).smallest_normal
+        qvel = jnp.asarray(np.geomspace(64 * tiny, tiny / 64, 256), dtype)[:, None]
+        qpos = jnp.zeros((256, 1), dtype)
+
+        def run(p):
+            data = jax.vmap(p.init)(qpos, qvel)
+            return jax.vmap(lambda d: p.step(d, jnp.zeros(0), 3))(data)
+
+        native, reference = jax.jit(lambda: run(sim))(), jax.jit(lambda: run(python))()
+        assert_bits_equal(native, reference)
+        values = np.abs(np.asarray(reference.qvel))
+        assert ((values > 0) & (values < tiny)).any()
