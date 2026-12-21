@@ -185,7 +185,7 @@ struct Pool {
     for (int w = 1; w < requested; ++w) {
       try {
         std::thread(&Pool::Work, this, w).detach();
-      } catch (const std::system_error&) {
+      } catch (...) {
         break;
       }
       ++started;
@@ -626,50 +626,58 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* c
 
 // Fix the pool size before first use; returns the size in effect.
 MJNAX_EXPORT int mjnax_set_threads(int size) {
-  std::lock_guard<std::mutex> lock(*g_pool_mu);
-  if (g_pool == nullptr && size > 0) g_size = size;
-  return g_pool != nullptr ? g_pool->size : g_size.load();
+  try {
+    std::lock_guard<std::mutex> lock(*g_pool_mu);
+    if (g_pool == nullptr && size > 0) g_size = size;
+    return g_pool != nullptr ? g_pool->size : g_size.load();
+  } catch (...) {
+    return -1;
+  }
 }
 
 // Add an owner of the context ``key``, copying ``model`` if it is new.
 MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* model,
                                int contact_forces) {
-  if (g_api == nullptr) return 1;
-  Key key{static_cast<uint64_t>(key_hi), static_cast<uint64_t>(key_lo)};
-  std::lock_guard<std::mutex> lock(*g_registry->mu);
-  auto& slot = g_registry->contexts[key];
-  if (slot == nullptr) {
-    auto ctx = std::make_shared<Context>();
-    ctx->model = g_api->copy_model(nullptr, model);
-    if (ctx->model == nullptr) {
-      g_registry->contexts.erase(key);
-      return 2;
-    }
-    ctx->contact_forces = contact_forces != 0;
-#if MJNAX_HAS_STATE
-#if MJNAX_HAS_SLEEP
-    // Sleep and IPC keep bookkeeping outside the integration state.
-    bool full_reset = (ctx->model->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) != 0;
-#else
-    bool full_reset = false;
-#endif
-    // Plugins reset their own data, which mj_resetData asks them to do.
-    full_reset = full_reset || ctx->model->nplugin > 0;
-    if (!full_reset) {
-      mjData* d = g_api->make_data(ctx->model);
-      if (d == nullptr) {
+  try {
+    if (g_api == nullptr) return 1;
+    Key key{static_cast<uint64_t>(key_hi), static_cast<uint64_t>(key_lo)};
+    std::lock_guard<std::mutex> lock(*g_registry->mu);
+    auto& slot = g_registry->contexts[key];
+    if (slot == nullptr) {
+      auto ctx = std::make_shared<Context>();
+      ctx->model = g_api->copy_model(nullptr, model);
+      if (ctx->model == nullptr) {
         g_registry->contexts.erase(key);
         return 2;
       }
-      ctx->initial.resize(g_api->state_size(ctx->model, mjSTATE_INTEGRATION));
-      g_api->get_state(ctx->model, d, ctx->initial.data(), mjSTATE_INTEGRATION);
-      g_api->delete_data(d);
+      ctx->contact_forces = contact_forces != 0;
+  #if MJNAX_HAS_STATE
+  #if MJNAX_HAS_SLEEP
+      // Sleep and IPC keep bookkeeping outside the integration state.
+      bool full_reset = (ctx->model->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) != 0;
+  #else
+      bool full_reset = false;
+  #endif
+      // Plugins reset their own data, which mj_resetData asks them to do.
+      full_reset = full_reset || ctx->model->nplugin > 0;
+      if (!full_reset) {
+        mjData* d = g_api->make_data(ctx->model);
+        if (d == nullptr) {
+          g_registry->contexts.erase(key);
+          return 2;
+        }
+        ctx->initial.resize(g_api->state_size(ctx->model, mjSTATE_INTEGRATION));
+        g_api->get_state(ctx->model, d, ctx->initial.data(), mjSTATE_INTEGRATION);
+        g_api->delete_data(d);
+      }
+  #endif
+      slot = ctx;
     }
-#endif
-    slot = ctx;
+    ++slot->owners;
+    return 0;
+  } catch (...) {
+    return 2;
   }
-  ++slot->owners;
-  return 0;
 }
 
 // Run a batch without XLA, on float64 buffers in the handler's order; for tests.
