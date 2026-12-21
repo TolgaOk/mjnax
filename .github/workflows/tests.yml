@@ -29,4 +29,4 @@ jobs:
       - name: Types
         run: uv run ty check
       - name: Tests
-        run: uv run pytest -q -p no:cacheprovider
+        run: uv run pytest -q -n auto -p no:cacheprovider
