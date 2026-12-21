@@ -12,6 +12,7 @@ process, since its clock reads cost more than the physics of small models; set
 Public functions:
     available: Whether the library of a MuJoCo release can step now.
     reason: Why it cannot, if it cannot.
+    paused: Hold off the batches of a release's library within a block.
     threads: Size of a library's native pool, fixed at its first use.
     context: Native state of a model, created on first use.
     call: Run the native op on a batch.
@@ -22,6 +23,7 @@ Public classes:
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import functools
 import hashlib
@@ -30,7 +32,7 @@ import pathlib
 import sys
 import threading
 import weakref
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import jax
@@ -250,6 +252,28 @@ def reason(version: str | None = None) -> str | None:
     if not native.callbacks_unset():
         return "a MuJoCo callback or handler is set"
     return None
+
+
+@contextlib.contextmanager
+def paused(version: str | None = None) -> Iterator[None]:
+    """Hold off the batches of a release's library, if it is loaded, within the block.
+
+    For callers that swap the release's global error hook for a while, as the compiler of
+    MuJoCo 2 does: an error in a batch would otherwise reach their handler.
+
+    Raises:
+        RuntimeError: If the batches cannot be held off.
+    """
+    native = _native(version)
+    if isinstance(native, str):
+        yield
+        return
+    if native.lib.mjnax_pause() != 0:
+        raise RuntimeError("mjnax could not pause its batches")
+    try:
+        yield
+    finally:
+        native.lib.mjnax_resume()
 
 
 def threads(version: str | None = None) -> int:

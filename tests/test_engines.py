@@ -7,11 +7,13 @@ floating-point rounding elsewhere.
 """
 
 import copy
+import ctypes
 import dataclasses
 import gc
 import json
 import platform
 import sys
+import threading
 import weakref
 from pathlib import Path
 from typing import cast
@@ -27,7 +29,7 @@ from mujoco import _structs as structs
 
 import mjnax.data
 import mjnax.env
-from mjnax.env import physics
+from mjnax.env import native, physics
 from mjnax.env.engine import Engine
 from mjnax.env.env import Box
 
@@ -170,6 +172,42 @@ def test_a_mujoco_error_in_an_engine_raises_and_the_next_call_works(version, tmp
     env = mjnax.env.make(name, engine=version)
     state = jax.jit(jax.vmap(env.init))(jrd.split(jrd.key(0), 4))
     assert np.isfinite(np.asarray(state.data.qpos)).all()
+
+
+@pytest.mark.parametrize("version", [v for v in SHIPPED if not v.startswith("4.")])
+def test_a_swapped_error_handler_stops_engine_batches(version):
+    name = "gym/Hopper-v2" if version == "2.1.0" else "gymnasium/Hopper-v5"
+    env = mjnax.env.make(name, engine=version)
+    init = jax.jit(jax.vmap(env.init))
+    jax.block_until_ready(init(jrd.split(jrd.key(0), 2)))
+    hook = ctypes.c_void_p.in_dll(native._loaded(version).mj, "mju_user_error")
+    ours = hook.value
+    hook.value = None
+    try:
+        with pytest.raises(Exception, match="handler was set"):
+            jax.block_until_ready(init(jrd.split(jrd.key(1), 2)))
+    finally:
+        hook.value = ours
+    jax.block_until_ready(init(jrd.split(jrd.key(2), 2)))
+
+
+def test_batches_wait_while_their_engine_is_paused():
+    env = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6")
+    init = jax.jit(jax.vmap(env.init))
+    keys = jrd.split(jrd.key(0), 2)
+    jax.block_until_ready(init(keys))
+    done = threading.Event()
+
+    def run() -> None:
+        jax.block_until_ready(init(keys))
+        done.set()
+
+    with native.paused("3.1.6"):
+        thread = threading.Thread(target=run)
+        thread.start()
+        assert not done.wait(0.5)
+    thread.join(timeout=60)
+    assert done.is_set()
 
 
 def test_engine_physics_deep_copies_and_steps_as_the_original():

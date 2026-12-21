@@ -620,7 +620,10 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* c
 #if MJNAX_HAS_LOG_HANDLER
   api->set_tls_log_handler = reinterpret_cast<SetTlsLogHandler>(fns[8]);
 #else
+  // The hook must stay ours: an error in a world then reaches the setjmp of that world.
   *reinterpret_cast<void (**)(const char*)>(error_hook) = &ErrorHandler;
+  void* handler = reinterpret_cast<void*>(&ErrorHandler);
+  api->fixed.push_back({const_cast<void* const*>(error_hook), handler, handler});
 #endif
 #if MJNAX_HAS_STATE
   api->state_size = reinterpret_cast<decltype(api->state_size)>(fns[9]);
@@ -645,6 +648,19 @@ MJNAX_EXPORT int mjnax_set_threads(int size) {
     return -1;
   }
 }
+
+// Hold off batches, for a caller that swaps the release's global error hook for a while,
+// as the compiler of MuJoCo 2 does; returns 0, or 1 on failure. Pair with mjnax_resume.
+MJNAX_EXPORT int mjnax_pause() {
+  try {
+    GetPool()->batch.lock();
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+
+MJNAX_EXPORT void mjnax_resume() { GetPool()->batch.unlock(); }
 
 // Add an owner of the context ``key``, copying ``model`` if it is new.
 MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* model,

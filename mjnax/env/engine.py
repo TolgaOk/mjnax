@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from mjnax.env import native
+
 #: numpy dtypes of the C types whose fields are exposed.
 DTYPES = {"mjtNum": np.float64, "int": np.int32, "float": np.float32, "mjtByte": np.uint8}
 
@@ -126,7 +128,8 @@ class Engine:
         lib.mj_loadXML.argtypes = [ctypes.c_char_p, pointer, ctypes.c_char_p, ctypes.c_int]
         lib.mj_deleteModel.restype, lib.mj_deleteModel.argtypes = None, [pointer]
         error = ctypes.create_string_buffer(1000)
-        self._model = lib.mj_loadXML(str(self.path).encode(), None, error, len(error))
+        with native.paused(version):
+            self._model = lib.mj_loadXML(str(self.path).encode(), None, error, len(error))
         if not self._model:
             raise ValueError(f"MuJoCo {version} cannot compile {path}: {error.value.decode()}")
         weakref.finalize(self, lib.mj_deleteModel, self._model)
