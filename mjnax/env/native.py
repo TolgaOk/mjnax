@@ -151,6 +151,15 @@ class _Native:
         lib.mjnax_set_threads.restype = ctypes.c_int
         lib.mjnax_set_threads(_default_threads())
         lib.mjnax_acquire.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int]
+        if version is not None:
+            mj.mj_sizeModel.restype = ctypes.c_int
+            mj.mj_sizeModel.argtypes = [ctypes.c_void_p]
+            mj.mj_saveModel.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_void_p,
+                ctypes.c_int,
+            )
         lib.mjnax_release.argtypes = [ctypes.c_int64, ctypes.c_int64]
         self.target = f"mjnax_mujoco_{lib.mjnax_version()}"
         jax.ffi.register_ffi_target(self.target, jax.ffi.pycapsule(lib.MjnaxMujoco), platform="cpu")
@@ -299,14 +308,6 @@ class Context:
             data = buffer.tobytes()
         else:
             address, mj = model._model, native.mj
-            mj.mj_sizeModel.restype = ctypes.c_int
-            mj.mj_sizeModel.argtypes = [ctypes.c_void_p]
-            mj.mj_saveModel.argtypes = (
-                ctypes.c_void_p,
-                ctypes.c_char_p,
-                ctypes.c_void_p,
-                ctypes.c_int,
-            )
             size = mj.mj_sizeModel(address)
             raw = ctypes.create_string_buffer(size)
             mj.mj_saveModel(address, None, raw, size)

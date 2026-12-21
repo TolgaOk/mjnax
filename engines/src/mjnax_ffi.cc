@@ -479,8 +479,8 @@ ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, 
   if (ctx == nullptr) return ffi::Error::Internal("mjnax: no context for this model in this process");
   const mjModel* m = ctx->model;
 
-  int num_in = op == kInit ? 2 : op == kStep ? kNumStepInputs : kNumStepInputs + 3;
   if (op < kInit || op > kStepOrInit) return ffi::Error::InvalidArgument("mjnax: unknown op");
+  int num_in = op == kInit ? 2 : op == kStep ? kNumStepInputs : kNumStepInputs + 3;
   if (static_cast<int>(args.size()) != num_in || static_cast<int>(rets.size()) != kNumOutputs) {
     return ffi::Error::InvalidArgument("mjnax: wrong number of buffers");
   }
