@@ -316,6 +316,36 @@ def test_eager_calls_under_disable_jit_match_jitted_calls():
     np.testing.assert_array_equal(np.asarray(eager.qpos), np.asarray(jitted.qpos))
 
 
+LOAD_SCRIPT = """
+import threading
+from mjnax.env import native
+loads = []
+init = native._Native.__init__
+def counted(self, version):
+    loads.append(version)
+    init(self, version)
+native._Native.__init__ = counted
+barrier = threading.Barrier(8)
+def load():
+    barrier.wait()
+    native._native(None)
+threads = [threading.Thread(target=load) for _ in range(8)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+print(len(loads), native.available())
+"""
+
+
+def test_concurrent_first_calls_load_the_library_once():
+    done = subprocess.run(
+        [sys.executable, "-c", LOAD_SCRIPT], capture_output=True, text=True, timeout=300
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["1", "True"]
+
+
 def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
     loaded = native._loaded()
     timer = loaded.fixed[native.FIXED.index("mjcb_time")]

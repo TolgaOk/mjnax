@@ -205,13 +205,19 @@ def _default_threads() -> int:
     return count or 1
 
 
-@functools.cache
+_natives: dict[str | None, _Native | str] = {}
+_natives_lock = threading.Lock()
+
+
 def _native(version: str | None = None) -> _Native | str:
-    """The loaded library of a MuJoCo release, or why it could not load."""
-    try:
-        return _Native(version)
-    except (OSError, RuntimeError) as error:
-        return str(error)
+    """The loaded library of a MuJoCo release, or why it could not load; loaded once."""
+    with _natives_lock:
+        if version not in _natives:
+            try:
+                _natives[version] = _Native(version)
+            except (OSError, RuntimeError) as error:
+                _natives[version] = str(error)
+        return _natives[version]
 
 
 def available(version: str | None = None) -> bool:
