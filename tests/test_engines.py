@@ -19,10 +19,12 @@ import jax.random as jrd
 import mjnax_engines
 import numpy as np
 import pytest
+from mujoco import _structs as structs
 
 import mjnax.data
 import mjnax.env
 from mjnax.env import physics
+from mjnax.env.engine import Engine
 from mjnax.env.env import Box
 
 DATA = Path(__file__).parent / "data"
@@ -130,6 +132,35 @@ def test_engine_steps_only_through_the_ffi_library():
     data = env.physics.init(jnp.asarray(env.physics.mj_model.qpos0), jnp.zeros(6))
     with pytest.raises(RuntimeError, match="steps only through mjnax's ffi library"):
         python.init(data.qpos, data.qvel)
+
+
+@pytest.mark.parametrize("version", SHIPPED)
+def test_a_mujoco_error_in_an_engine_raises_and_the_next_call_works(version, tmp_path):
+    boxes = "".join(
+        f'<body pos="{i} 0 1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
+        for i in range(10)
+    )
+    xml = f'<mujoco><worldbody>{boxes}<geom type="plane" size="50 50 .1"/></worldbody></mujoco>'
+    path = tmp_path / "boxes.xml"
+    small = '<mujoco><size nstack="8000"/>' if version == "2.1.0" else "<mujoco>"
+    path.write_text(xml.replace("<mujoco>", small))
+    installed = structs.MjModel.from_xml_string(xml)
+    sim = physics.Mujoco(installed, engine=Engine(version, path))
+    assert sim.engine is not None
+    if version != "2.1.0":
+        sim.engine.model.opt.integrator = 99
+    qpos, qvel = jnp.tile(jnp.asarray(installed.qpos0), (4, 1)), jnp.zeros((4, 60))
+
+    def run() -> physics.Data:
+        data = jax.vmap(sim.init)(qpos, qvel)
+        return jax.vmap(lambda d: sim.step(d, jnp.zeros(0), 1))(data)
+
+    with pytest.raises(Exception, match="MuJoCo error"):
+        jax.block_until_ready(jax.jit(run)())
+    name = "gym/Hopper-v2" if version == "2.1.0" else "gymnasium/Hopper-v5"
+    env = mjnax.env.make(name, engine=version)
+    state = jax.jit(jax.vmap(env.init))(jrd.split(jrd.key(0), 4))
+    assert np.isfinite(np.asarray(state.data.qpos)).all()
 
 
 def test_engine_rejects_mjx_backends():
