@@ -653,6 +653,8 @@ MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* mo
 #else
     bool full_reset = false;
 #endif
+    // Plugins reset their own data, which mj_resetData asks them to do.
+    full_reset = full_reset || ctx->model->nplugin > 0;
     if (!full_reset) {
       mjData* d = g_api->make_data(ctx->model);
       if (d == nullptr) {
