@@ -220,8 +220,19 @@ Pool* GetPool() {
 }
 
 #if !defined(_WIN32)
+// The forking thread holds both locks, so the child copies a consistent registry.
+void BeforeFork() {
+  g_pool_mu->lock();
+  g_registry->mu->lock();
+}
+
+void AfterForkInParent() {
+  g_registry->mu->unlock();
+  g_pool_mu->unlock();
+}
+
 void AfterForkInChild() {
-  // Threads do not survive fork; locks may be held by threads that are gone.
+  // Threads do not survive fork, and pthread mutexes may not be unlocked in the child.
   g_pool = nullptr;
   g_pool_mu = new std::mutex();
   g_registry->mu = new std::mutex();
@@ -619,7 +630,7 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* c
   for (int k = 0; k < nfixed; ++k) api->fixed.push_back({fixed[k], values[k], also[k]});
   g_api = api;
 #if !defined(_WIN32)
-  pthread_atfork(nullptr, nullptr, &AfterForkInChild);
+  pthread_atfork(&BeforeFork, &AfterForkInParent, &AfterForkInChild);
 #endif
   return 0;
 }
