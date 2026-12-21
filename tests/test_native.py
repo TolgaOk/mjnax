@@ -346,6 +346,13 @@ def test_concurrent_first_calls_load_the_library_once():
     assert done.stdout.split() == ["1", "True"]
 
 
+@pytest.mark.parametrize("value", ["abc", "0", "-2"])
+def test_a_bad_thread_count_names_the_variable(value: str, monkeypatch: Any):
+    monkeypatch.setenv("MJNAX_NTHREAD", value)
+    with pytest.raises(ValueError, match="MJNAX_NTHREAD"):
+        native._default_threads()
+
+
 def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
     loaded = native._loaded()
     timer = loaded.fixed[native.FIXED.index("mjcb_time")]

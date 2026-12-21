@@ -198,9 +198,16 @@ class _Native:
 
 
 def _default_threads() -> int:
-    """``MJNAX_NTHREAD``, else the CPUs this process may use."""
+    """``MJNAX_NTHREAD``, else the CPUs this process may use.
+
+    Raises:
+        ValueError: If ``MJNAX_NTHREAD`` is not a positive integer.
+    """
     if "MJNAX_NTHREAD" in os.environ:
-        return int(os.environ["MJNAX_NTHREAD"])
+        value = os.environ["MJNAX_NTHREAD"]
+        if not value.isdigit() or int(value) < 1:
+            raise ValueError(f"MJNAX_NTHREAD must be a positive integer, got {value!r}")
+        return int(value)
     count = getattr(os, "process_cpu_count", os.cpu_count)()
     return count or 1
 
