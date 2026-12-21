@@ -16,9 +16,9 @@ license-files = [
     "mjnax/assets/playground/LICENSE",
 ]
 dependencies = [
-    "chex==0.1.92",
-    "h5py==3.16.0",
-    "jax==0.12.1",
+    "chex>=0.1.92",
+    "h5py>=3.16.0",
+    "jax>=0.12.1,<0.13",
     "mjnax-engines==0.2.0",
     "mujoco==4.1.0",
     "mujoco-mjx==4.1.0",
@@ -29,7 +29,7 @@ warp = [
     "warp-lang==1.19.0",
 ]
 mjweb = [
-    "mjweb==0.1.0",
+    "mjweb>=0.1.0,<0.2",
 ]
 
 [build-system]

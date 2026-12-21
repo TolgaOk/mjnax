@@ -1776,9 +1776,9 @@ scripts = [
 
 [package.metadata]
 requires-dist = [
-    { name = "chex", specifier = "==0.1.92" },
-    { name = "h5py", specifier = "==3.16.0" },
-    { name = "jax", specifier = "==0.12.1" },
+    { name = "chex", specifier = ">=0.1.92" },
+    { name = "h5py", specifier = ">=3.16.0" },
+    { name = "jax", specifier = ">=0.12.1,<0.13" },
     { name = "mjnax-engines", editable = "engines" },
     { name = "mjweb", marker = "extra == 'mjweb'", editable = "mjweb" },
     { name = "mujoco", specifier = "==4.1.0" },
@@ -1829,11 +1829,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "mujoco", specifier = "==4.1.0" },
-    { name = "numpy", specifier = "==2.5.5" },
-    { name = "pillow", specifier = "==13.0.0" },
-    { name = "pyarrow", specifier = "==26.0.1" },
-    { name = "tyro", specifier = "==1.0.17" },
+    { name = "mujoco", specifier = ">=4.1.0" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "pyarrow", specifier = ">=26.0.1" },
+    { name = "tyro", specifier = ">=1.0.17" },
 ]
 
 [package.metadata.requires-dev]

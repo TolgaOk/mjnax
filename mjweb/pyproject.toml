@@ -10,11 +10,11 @@ description = "Render clip bundles of MuJoCo scenes and motion as web pages."
 license = "MIT AND MPL-2.0 AND ISC"
 license-files = ["LICENSE", "LICENSES/*"]
 dependencies = [
-    "mujoco==4.1.0",
-    "numpy==2.5.5",
-    "pillow==13.0.0",
-    "pyarrow==26.0.1",
-    "tyro==1.0.17",
+    "mujoco>=4.1.0",
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+    "pyarrow>=26.0.1",
+    "tyro>=1.0.17",
 ]
 
 [project.scripts]
