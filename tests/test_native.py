@@ -245,7 +245,7 @@ def run_script(tmp_path: Any, nthread: int, worlds: int) -> tuple[np.ndarray, st
         check=True,
         timeout=600,
     )
-    return np.load(out), done.stdout.split()[0]
+    return np.load(out), done.stdout.splitlines()[-1].split()[0]
 
 
 def test_thread_count_does_not_change_results(tmp_path):
@@ -343,7 +343,7 @@ def test_concurrent_first_calls_load_the_library_once():
         [sys.executable, "-c", LOAD_SCRIPT], capture_output=True, text=True, timeout=300
     )
     assert done.returncode == 0, done.stderr
-    assert done.stdout.split() == ["1", "True"]
+    assert done.stdout.splitlines()[-1].split() == ["1", "True"]
 
 
 @pytest.mark.parametrize("value", ["abc", "0", "-2"])
