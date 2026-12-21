@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -178,16 +179,24 @@ std::shared_ptr<Context> Lookup(Key key) {
 struct Job;
 
 struct Pool {
-  explicit Pool(int size) : size(size) {
-    for (int w = 1; w < size; ++w) {
-      std::thread(&Pool::Work, this, w).detach();
+  // Starts up to ``requested - 1`` threads; ``size`` counts those started, and the caller.
+  explicit Pool(int requested) {
+    int started = 1;
+    for (int w = 1; w < requested; ++w) {
+      try {
+        std::thread(&Pool::Work, this, w).detach();
+      } catch (const std::system_error&) {
+        break;
+      }
+      ++started;
     }
+    size = started;
   }
 
   void Work(int worker);
   void Run(Job* job);
 
-  const int size;
+  int size = 1;
   std::mutex batch;  // one batch at a time
   std::mutex mu;
   std::condition_variable start, done;
@@ -445,6 +454,7 @@ std::string RunBatch(Context* ctx, int64_t op, int64_t nstep, int64_t size, bool
   job.f64 = f64;
   job.in = in;
   job.out = out;
+  job.error.reserve(sizeof(tls_error));  // so workers never allocate
   job.chunk = std::max<int64_t>(1, size / (static_cast<int64_t>(pool->size) * 32));
   int64_t chunks = (size + job.chunk - 1) / job.chunk;
   job.workers = static_cast<int>(std::min<int64_t>(pool->size, chunks));
@@ -457,7 +467,7 @@ std::string RunBatch(Context* ctx, int64_t op, int64_t nstep, int64_t size, bool
 
 // ------------------------------------------------------------------ handler
 
-ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, int64_t key_hi,
+ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, int64_t key_hi,
                   int64_t key_lo, int64_t nstep) {
   if (g_api == nullptr) return ffi::Error::Internal("mjnax: native library not initialized");
   for (const auto& [global, value, also] : g_api->fixed) {
@@ -521,6 +531,18 @@ ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, 
   return ffi::Error::Success();
 }
 
+// The handler: a C++ exception, such as std::bad_alloc, must not cross XLA's C interface.
+ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t op, int64_t key_hi,
+                  int64_t key_lo, int64_t nstep) {
+  try {
+    return Handle(args, rets, op, key_hi, key_lo, nstep);
+  } catch (const std::exception& error) {
+    return ffi::Error::Internal(std::string("mjnax: ") + error.what());
+  } catch (...) {
+    return ffi::Error::Internal("mjnax: unknown C++ exception");
+  }
+}
+
 }  // namespace
 
 XLA_FFI_DEFINE_HANDLER(kMujoco, Mujoco,
@@ -567,6 +589,14 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* c
   for (int k = 0; k < 8; ++k) {
     if (fns[k] == nullptr) return 1;
   }
+#if MJNAX_HAS_LOG_HANDLER
+  if (fns[8] == nullptr) return 1;
+#else
+  if (error_hook == nullptr) return 1;
+#endif
+#if MJNAX_HAS_STATE
+  if (fns[9] == nullptr || fns[10] == nullptr || fns[11] == nullptr) return 1;
+#endif
   Api* api = new Api();
   api->copy_model = reinterpret_cast<decltype(api->copy_model)>(fns[0]);
   api->delete_model = reinterpret_cast<decltype(api->delete_model)>(fns[1]);
@@ -577,14 +607,11 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* c
   api->step = reinterpret_cast<decltype(api->step)>(fns[6]);
   api->rne_post_constraint = reinterpret_cast<decltype(api->rne_post_constraint)>(fns[7]);
 #if MJNAX_HAS_LOG_HANDLER
-  if (fns[8] == nullptr) return 1;
   api->set_tls_log_handler = reinterpret_cast<SetTlsLogHandler>(fns[8]);
 #else
-  if (error_hook == nullptr) return 1;
   *reinterpret_cast<void (**)(const char*)>(error_hook) = &ErrorHandler;
 #endif
 #if MJNAX_HAS_STATE
-  if (fns[9] == nullptr || fns[10] == nullptr || fns[11] == nullptr) return 1;
   api->state_size = reinterpret_cast<decltype(api->state_size)>(fns[9]);
   api->get_state = reinterpret_cast<decltype(api->get_state)>(fns[10]);
   api->set_state = reinterpret_cast<decltype(api->set_state)>(fns[11]);
