@@ -1,4 +1,4 @@
-"""Replay of the D4RL medium datasets on the gym v2 tasks with the C MuJoCo backend.
+"""Replay of the D4RL medium datasets on the gym v2 tasks, on the datasets' MuJoCo engine.
 
 Downloads about 1 GB; run with ``pytest -m download``. Each check restores a recorded
 state whose velocities are not clipped, takes two steps with the recorded actions, and
@@ -12,6 +12,7 @@ from __future__ import annotations
 import h5py
 import jax
 import jax.numpy as jnp
+import mjnax_engines
 import numpy as np
 import pytest
 
@@ -26,6 +27,9 @@ COUNT = 500
 @pytest.mark.parametrize("task", ["halfcheetah", "hopper", "walker2d", "ant"])
 def test_medium_dataset_replays_on_mujoco(task):
     dataset = mjnax.data.load(f"d4rl/{task}-medium-v2")
+    engine = dataset.env_kwargs.get("engine")
+    if engine is not None and engine not in mjnax_engines.versions():
+        pytest.skip(f"MuJoCo {engine} is not shipped for this platform")
     with h5py.File(mjnax.data.cache_dir() / "d4rl" / f"{task}_medium-v2.hdf5", "r") as f:
         qpos, qvel = f["infos/qpos"][:], f["infos/qvel"][:]
     data = dataset.data
@@ -34,7 +38,7 @@ def test_medium_dataset_replays_on_mujoco(task):
     starts = np.flatnonzero(restorable[:-1] & ~done[:-1])
     starts = np.sort(np.random.default_rng(0).choice(starts, COUNT, replace=False))
     with jax.enable_x64(True):
-        env = mjnax.env.make(dataset.env, backend=physics.Mujoco)
+        env = mjnax.env.make(dataset.env, backend=physics.Mujoco, **dataset.env_kwargs)
 
         def replay(qpos, qvel, act0, act1):
             """Observations, reward, and termination of two steps from a state."""
