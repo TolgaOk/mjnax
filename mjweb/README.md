@@ -16,7 +16,7 @@ uv run mjweb <scene-path> --out <html-output-path> --open
 ```
 
 <p align="center">
-<a href="https://tolgaok.github.io/mjnax/minari_humanoid-expert-v0.html"><img src="docs/viewer.webp" width="480" alt="mjweb in the browser: a Minari Humanoid clip with the panel of visual properties"></a>
+<a href="https://tolgaok.github.io/mjnax/minari_humanoid-expert-v0.html"><img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/mjweb/docs/viewer.webp" width="480" alt="mjweb in the browser: a Minari Humanoid clip with the panel of visual properties"></a>
 </p>
 
 Click the image to see the interactive web view.
@@ -25,8 +25,7 @@ See `uv run mjweb --help` for details.
 
 ## Installation
 
-`mjweb` can be installed in `mjnax` installation
-
 ```bash
-uv sync --extra mjweb
+pip install mjweb           # on its own
+pip install "mjnax[mjweb]"  # with mjnax
 ```
