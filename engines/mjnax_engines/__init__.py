@@ -16,6 +16,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).parent
 SUFFIX = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
+UNBUILT = (
+    "mjnax-engines is installed from source without its libraries: install its wheel from "
+    "PyPI (uv applies a git checkout's workspace sources; pass --no-sources), or run "
+    "engines/build.py --inplace"
+)
 
 
 def versions() -> tuple[str, ...]:
@@ -32,6 +37,8 @@ def _directory(version: str) -> pathlib.Path:
     """
     path = ROOT / f"mujoco-{version}"
     if not path.is_dir():
+        if not versions():
+            raise ValueError(UNBUILT)
         raise ValueError(f"MuJoCo {version} is not shipped; available: {', '.join(versions())}")
     return path
 
@@ -65,5 +72,5 @@ def ffi_library(version: str | None = None) -> pathlib.Path:
     root = ROOT if version is None else _directory(version)
     path = root / f"libmjnax_ffi{SUFFIX}"
     if not path.exists():
-        raise FileNotFoundError(f"{path} is not built")
+        raise FileNotFoundError(f"{path} is not built; {UNBUILT}")
     return path

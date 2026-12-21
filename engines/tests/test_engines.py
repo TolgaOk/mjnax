@@ -8,6 +8,7 @@ import ctypes
 import importlib
 import importlib.util
 import os
+import pathlib
 import platform
 import re
 import sys
@@ -150,6 +151,21 @@ def test_versions_are_shipped():
     for version in mjnax_engines.versions():
         assert mjnax_engines.library(version).is_file()
         assert mjnax_engines.layout(version)["version"] == version
+
+
+def test_a_source_install_without_libraries_says_how_to_get_them(tmp_path):
+    package = tmp_path / "mjnax_engines"
+    package.mkdir()
+    (package / "__init__.py").write_text(pathlib.Path(mjnax_engines.__file__).read_text())
+    spec = importlib.util.spec_from_file_location("bare_engines", package / "__init__.py")
+    assert spec is not None and spec.loader is not None
+    bare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bare)
+    assert bare.versions() == ()
+    with pytest.raises(ValueError, match="PyPI"):
+        bare.library("3.1.6")
+    with pytest.raises(FileNotFoundError, match="PyPI"):
+        bare.ffi_library()
 
 
 def test_ffi_libraries_are_shipped():
