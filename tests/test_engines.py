@@ -6,6 +6,7 @@ compared bit for bit on Linux x86_64, the platform both were recorded on, and to
 floating-point rounding elsewhere.
 """
 
+import copy
 import dataclasses
 import json
 import platform
@@ -162,6 +163,16 @@ def test_a_mujoco_error_in_an_engine_raises_and_the_next_call_works(version, tmp
     env = mjnax.env.make(name, engine=version)
     state = jax.jit(jax.vmap(env.init))(jrd.split(jrd.key(0), 4))
     assert np.isfinite(np.asarray(state.data.qpos)).all()
+
+
+def test_engine_physics_deep_copies_and_steps_as_the_original():
+    phys = cast(physics.Mujoco, mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics)
+    twin = copy.deepcopy(phys)
+    assert twin.engine is phys.engine
+    qpos = jnp.tile(jnp.asarray(phys.mj_model.qpos0), (4, 1))
+    qvel = jnp.linspace(-1, 1, 24).reshape(4, 6)
+    ours, theirs = (jax.jit(jax.vmap(p.init))(qpos, qvel) for p in (phys, twin))
+    np.testing.assert_array_equal(np.asarray(ours.xpos), np.asarray(theirs.xpos))
 
 
 def test_engine_rejects_mjx_backends():

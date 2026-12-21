@@ -128,6 +128,14 @@ class Engine:
         weakref.finalize(self, lib.mj_deleteModel, self._model)
         self.model = Struct(layout, "mjModel", self._model, self._model_size)
 
+    def __copy__(self) -> Engine:
+        """The engine itself: its model is set up once and owned by this object."""
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Engine:
+        """The engine itself: its model is set up once and owned by this object."""
+        return self
+
     def _model_size(self, expression: str) -> int:
         """Value of a shape expression over the model's size fields."""
         return self._evaluate(expression, lambda word: getattr(self.model, word))
