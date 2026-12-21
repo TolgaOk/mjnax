@@ -74,10 +74,14 @@ def test_engine_reproduces_minari_observations(case):
 
 @pytest.mark.parametrize("case", MUJOCO_PY, ids=[case["env"] for case in MUJOCO_PY])
 def test_engine_reproduces_mujoco_py(case):
-    """Observations match bit for bit; rewards match to rounding, as XLA fuses their arithmetic."""
+    """Observations match bit for bit and rewards to 1e-12, as XLA fuses their arithmetic, on
+    the recording platform; elsewhere both match to floating-point rounding."""
     observations, rewards = _replay(case)
     _assert_reproduced(observations, case["observations"])
-    np.testing.assert_allclose(rewards, case["rewards"], rtol=0, atol=1e-12)
+    if EXACT:
+        np.testing.assert_allclose(rewards, case["rewards"], rtol=0, atol=1e-12)
+    else:
+        _assert_reproduced(rewards, case["rewards"])
 
 
 @pytest.mark.parametrize("version", [v for v in SHIPPED if v.startswith("3.")])
