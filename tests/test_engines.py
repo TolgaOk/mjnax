@@ -1,4 +1,4 @@
-"""Tests of tasks stepped on pinned MuJoCo engines; skipped without the engines extra.
+"""Tests of tasks stepped on pinned MuJoCo engines.
 
 The fixtures replay recorded trajectories: Minari's own episodes for MuJoCo 3.1.6 and 3.2.3,
 and gym 0.23.1 on mujoco-py with MuJoCo 2.1.0 for the D4RL tasks. Observations are
@@ -6,6 +6,7 @@ compared bit for bit on Linux x86_64, the platform both were recorded on, and to
 floating-point rounding elsewhere.
 """
 
+import dataclasses
 import json
 import platform
 import sys
@@ -15,6 +16,7 @@ from typing import cast
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import mjnax_engines
 import numpy as np
 import pytest
 
@@ -22,8 +24,6 @@ import mjnax.data
 import mjnax.env
 from mjnax.env import physics
 from mjnax.env.env import Box
-
-mjnax_engines = pytest.importorskip("mjnax_engines")
 
 DATA = Path(__file__).parent / "data"
 SHIPPED = mjnax_engines.versions()
@@ -122,6 +122,14 @@ def test_engine_selects_the_mujoco_backend():
     phys = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics
     assert isinstance(phys, physics.Mujoco)
     assert phys.engine is not None and phys.engine.version == "3.1.6"
+
+
+def test_engine_steps_only_through_the_ffi_library():
+    env = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6")
+    python = dataclasses.replace(cast(physics.Mujoco, env.physics), native=False)
+    data = env.physics.init(jnp.asarray(env.physics.mj_model.qpos0), jnp.zeros(6))
+    with pytest.raises(RuntimeError, match="steps only through mjnax's ffi library"):
+        python.init(data.qpos, data.qvel)
 
 
 def test_engine_rejects_mjx_backends():

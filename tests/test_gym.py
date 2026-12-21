@@ -40,7 +40,8 @@ WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
 def _make(name: str, **overrides: Any) -> Env:
     """Make a task, on the MuJoCo 2.1.0 engine where the installed MuJoCo cannot step it."""
     if name in NEEDS_ENGINE and gym._MUJOCO >= 4_000_000:
-        engines = pytest.importorskip("mjnax_engines")
+        import mjnax_engines as engines
+
         if "2.1.0" not in engines.versions():
             pytest.skip("MuJoCo 2.1.0 is not shipped for this platform")
         overrides["engine"] = "2.1.0"

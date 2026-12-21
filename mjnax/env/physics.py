@@ -16,12 +16,11 @@ that tasks read, together with a ``native`` payload that only the backend uses.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import functools
 import math
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, final
 
@@ -34,6 +33,8 @@ from mujoco import _functions as functions
 from mujoco import _specs as specs
 from mujoco import _structs as structs
 from mujoco import mjx
+
+from mjnax.env import native as _ffi
 
 if TYPE_CHECKING:
     from mjnax.env.engine import Engine
@@ -664,29 +665,31 @@ def _host_from_bits(bits: np.ndarray, dtype: np.dtype) -> np.ndarray:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Mujoco:
-    """Step C MuJoCo on the host through ``jax.pure_callback``.
+    """Step C MuJoCo on CPU through mjnax's ffi library.
 
     The simulation continues from the state fields and the solver warm start kept
-    in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable.
-    A batch of worlds reaches the host in one callback, which restores every world
-    into one data, reset between worlds; results are those of stepping the worlds
-    one at a time. With ``mjnax-native`` installed, the batch steps instead on a pool
-    of native threads through a JAX FFI call on CPU, with equal results.
+    in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable. A
+    batch of worlds steps on a pool of native threads through a JAX FFI call, each
+    world restarted on a reused data; results are those of stepping the worlds one at
+    a time. Without the ffi library (another default backend, ``native=False``, or a
+    user callback set in MuJoCo) the batch steps instead in one ``jax.pure_callback``,
+    with equal results.
 
     With an ``engine``, the steps run on that pinned MuJoCo release, compiled from the
-    original MJCF file, and the solver of ``mj_model`` is copied to it. Tasks keep reading
-    constants from ``mj_model``, so the constants they read must compile identically.
-    Bit-exact results also need ``jax_enable_x64``, since the state crosses the callback
-    at JAX's default precision.
+    original MJCF file, through the ffi library built for it, and the solver of
+    ``mj_model`` is copied to it. Tasks keep reading constants from ``mj_model``, so the
+    constants they read must compile identically. Bit-exact results also need
+    ``jax_enable_x64``, since the state crosses into JAX at its default precision.
 
     Attributes:
         solvers: Constraint solvers this backend implements; all of C MuJoCo's.
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` after each step with
             ``mj_rnePostConstraint``.
-        engine: Pinned MuJoCo release to step instead of the installed one.
-        native: Step through ``mjnax-native`` when it is installed and usable: no
-            engine, a CPU default backend, and no user callback set in MuJoCo.
+        engine: Pinned MuJoCo release to step instead of the installed one; steps only
+            through the ffi library.
+        native: Step through the ffi library when it is usable: a CPU default backend,
+            and no user callback set in MuJoCo.
 
     Public methods:
         init: Create data at a generalized position and velocity.
@@ -809,11 +812,15 @@ class Mujoco:
         return Snapshot(**fields, native=data.native)
 
     def _native(self) -> Any:
-        """The ``mjnax_native`` module if this backend steps through it now, else ``None``."""
-        if not self.native or self.engine is not None or jax.default_backend() != "cpu":
+        """The ffi module if this backend steps through it now, else ``None``."""
+        if not self.native or jax.default_backend() != "cpu":
             return None
-        native = _native_module()
-        return native if native is not None and native.available() else None
+        return _ffi if _ffi.available(self._version) else None
+
+    @property
+    def _version(self) -> str | None:
+        """The pinned engine's release, or ``None`` for the installed MuJoCo."""
+        return None if self.engine is None else self.engine.version
 
     def _native_call(self, native: Any, op: int, nstep: int, *args: chex.Array) -> Data[jax.Array]:
         """Run the native ``op`` on float ``args`` at JAX's default precision."""
@@ -821,7 +828,12 @@ class Mujoco:
         shapes = self._shapes(dtype)
         names = ["native" if name == "qacc_warmstart" else name for name in native.OUTPUTS]
         outs = native.call(
-            native.context(self, self.mj_model, self.contact_forces),
+            native.context(
+                self,
+                self.mj_model if self.engine is None else self.engine,
+                self.contact_forces,
+                self._version,
+            ),
             op,
             nstep,
             [jnp.asarray(arg, dtype) for arg in args],
@@ -837,8 +849,16 @@ class Mujoco:
         is fixed at trace time. Under ``vmap``, the callback receives every world of
         the batch and runs ``host(scratch, out, i, *args_i)`` on each, writing its
         fields into row ``i`` of the batch arrays ``out``. ``scratch`` is host data of
-        this callback only, or ``None`` with an engine.
+        this callback only.
+
+        Raises:
+            RuntimeError: With an engine, which steps only through the ffi library.
         """
+        if self.engine is not None:
+            raise RuntimeError(
+                f"MuJoCo engine {self.engine.version} steps only through mjnax's ffi library, "
+                f"with native=True on a CPU default backend: {_ffi.reason(self._version)}"
+            )
         dtype = jnp.result_type(float)
         bits = [_device_to_bits(arg, dtype) for arg in args]
         ranks = [b.ndim for b in bits]
@@ -855,7 +875,7 @@ class Mujoco:
                 name: np.empty((size, *getattr(shapes, name).shape[:-1]), dtype)
                 for name in (*STATE, *DERIVED, "native")
             }
-            scratch = structs.MjData(self.mj_model) if self.engine is None else None
+            scratch = structs.MjData(self.mj_model)
             for i in range(size):
                 host(scratch, out, i, *(value[i] for value in values))
             fields: dict[str, Any] = {
@@ -881,34 +901,6 @@ class Mujoco:
         warmstart = jax.ShapeDtypeStruct((*mj_data.qacc_warmstart.shape, words), np.uint32)
         return Data(**shapes, native=warmstart)
 
-    @contextlib.contextmanager
-    def _host_data(self, scratch: Any) -> Iterator[Any]:
-        """Host data at the model's defaults: ``scratch`` reset, or the engine's data."""
-        if self.engine is None:
-            functions.mj_resetData(self.mj_model, scratch)
-            yield scratch
-        else:
-            with self.engine.data() as mj_data:
-                yield mj_data
-
-    def _forward(self, mj_data: Any) -> None:
-        """Run ``mj_forward`` on host data."""
-        if self.engine is None:
-            functions.mj_forward(self.mj_model, mj_data)
-        else:
-            self.engine.forward()
-
-    def _advance(self, mj_data: Any, nstep: int) -> None:
-        """Run ``mj_step`` ``nstep`` times, then ``mj_rnePostConstraint`` if requested."""
-        if self.engine is None:
-            functions.mj_step(self.mj_model, mj_data, nstep)
-            if self.contact_forces:
-                functions.mj_rnePostConstraint(self.mj_model, mj_data)
-        else:
-            self.engine.step(nstep)
-            if self.contact_forces:
-                self.engine.rne_post_constraint()
-
     def _export(self, mj_data: Any, out: dict[str, np.ndarray], i: int) -> None:
         """Copy host data into row ``i`` of the batch arrays of the common view."""
         for name in STATE + DERIVED:
@@ -920,11 +912,11 @@ class Mujoco:
         self, scratch: Any, out: dict[str, np.ndarray], i: int, qpos: np.ndarray, qvel: np.ndarray
     ) -> None:
         """Set the state, run ``mj_forward`` on the host, and export world ``i``."""
-        with self._host_data(scratch) as mj_data:
-            mj_data.qpos[:] = qpos
-            mj_data.qvel[:] = qvel
-            self._forward(mj_data)
-            self._export(mj_data, out, i)
+        functions.mj_resetData(self.mj_model, scratch)
+        scratch.qpos[:] = qpos
+        scratch.qvel[:] = qvel
+        functions.mj_forward(self.mj_model, scratch)
+        self._export(scratch, out, i)
 
     def _host_step(
         self,
@@ -943,17 +935,19 @@ class Mujoco:
         nstep: int,
     ) -> None:
         """Restore the state, step C MuJoCo, and export world ``i``."""
-        with self._host_data(scratch) as mj_data:
-            mj_data.qpos[:] = qpos
-            mj_data.qvel[:] = qvel
-            mj_data.act[:] = act
-            mj_data.time = float(time)
-            mj_data.mocap_pos[:] = mocap_pos
-            mj_data.mocap_quat[:] = mocap_quat
-            mj_data.qacc_warmstart[:] = warmstart
-            mj_data.ctrl[:] = ctrl
-            self._advance(mj_data, nstep)
-            self._export(mj_data, out, i)
+        functions.mj_resetData(self.mj_model, scratch)
+        scratch.qpos[:] = qpos
+        scratch.qvel[:] = qvel
+        scratch.act[:] = act
+        scratch.time = float(time)
+        scratch.mocap_pos[:] = mocap_pos
+        scratch.mocap_quat[:] = mocap_quat
+        scratch.qacc_warmstart[:] = warmstart
+        scratch.ctrl[:] = ctrl
+        functions.mj_step(self.mj_model, scratch, nstep)
+        if self.contact_forces:
+            functions.mj_rnePostConstraint(self.mj_model, scratch)
+        self._export(scratch, out, i)
 
     def _host_step_or_init(
         self,
@@ -979,16 +973,6 @@ class Mujoco:
     def attach(self, data: Data[jax.Array]) -> Data[jax.Array]:
         """Steppable data from carried data: the data itself."""
         return data
-
-
-@functools.cache
-def _native_module() -> Any:
-    """``mjnax_native`` if it is installed, else ``None``."""
-    try:
-        import mjnax_native
-    except ImportError:
-        return None
-    return mjnax_native
 
 
 def create(

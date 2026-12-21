@@ -4,7 +4,7 @@
 // Build with ThreadSanitizer through native/tests/stress.py; usage:
 //     pool_stress MODEL.xml POOL_SIZE CALLERS ITERATIONS
 
-#include "../src/mjnax_native.cc"
+#include "../src/mjnax_ffi.cc"
 
 #include <cstdlib>
 #include <random>
@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
       reinterpret_cast<void*>(&mj_step),      reinterpret_cast<void*>(&mj_rnePostConstraint),
       reinterpret_cast<void*>(&_mjPRIVATE_setTlsLogHandler), reinterpret_cast<void*>(&mj_stateSize),
       reinterpret_cast<void*>(&mj_getState),  reinterpret_cast<void*>(&mj_setState)};
-  mjnax_init(fns, nullptr, nullptr, nullptr, 0);
+  mjnax_init(fns, nullptr, nullptr, nullptr, 0, nullptr);
   mjnax_set_threads(pool_size);
   if (mjnax_acquire(1, 2, m, 1) != 0) return 2;
   Context* ctx = Lookup({1, 2}).get();

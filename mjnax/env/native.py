@@ -1,17 +1,19 @@
-"""Batched, threaded C MuJoCo steps for mjnax as a JAX FFI custom call on CPU.
+"""Batched, threaded C MuJoCo steps as a JAX FFI custom call on CPU.
 
-The native library steps the worlds of a batch on a process-wide pool of native threads,
-each on its own reused ``mjData``, and writes into XLA's buffers. Loading it turns off
-MuJoCo's per-stage profiler (``mjcb_time``, which fills ``MjData.timer``) for the whole
+mjnax's ffi library, shipped by ``mjnax_engines`` once per MuJoCo release, steps the
+worlds of a batch on a process-wide pool of native threads, each on its own reused
+``mjData``, and writes into XLA's buffers. ``version=None`` selects the library of the
+installed ``mujoco`` bindings; a version, that of a pinned engine. Loading the former turns
+off MuJoCo's per-stage profiler (``mjcb_time``, which fills ``MjData.timer``) for the whole
 process, since its clock reads cost more than the physics of small models; set
-``MJNAX_TIMERS=1`` to keep it. Python owns the
-lifetime of a model's native context: a :class:`Context` is held by its owner and by
-every executable that calls it.
+``MJNAX_TIMERS=1`` to keep it. Python owns the lifetime of a model's native context: a
+:class:`Context` is held by its owner and by every executable that calls it.
 
 Public functions:
-    available: Whether the native library is loaded for the installed MuJoCo.
-    reason: Why it is not, if it is not.
-    threads: Size of the native pool, fixed at its first use.
+    available: Whether the library of a MuJoCo release can step now.
+    reason: Why it cannot, if it cannot.
+    threads: Size of a library's native pool, fixed at its first use.
+    context: Native state of a model, created on first use.
     call: Run the native op on a batch.
 
 Public classes:
@@ -34,13 +36,13 @@ from typing import Any
 import jax
 import jax.core
 import jax.numpy as jnp
+import mjnax_engines
 import mujoco
 import numpy as np
 from jax._src import dispatch
 from jax.extend.core import Primitive
 from jax.interpreters import batching, mlir
 from mujoco import _functions as functions
-from mujoco import _structs as structs
 
 INIT, STEP, STEP_OR_INIT = 0, 1, 2
 OUTPUTS = (
@@ -96,56 +98,70 @@ FIXED = (
     "mjcb_act_gain",
     "mjcb_act_bias",
 )
-TARGET = "mjnax_mujoco"
-SUFFIX = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
 
 
 class _Native:
-    """The loaded library, the MuJoCo library it calls, and the globals it guards."""
+    """The ffi library of a MuJoCo release, the MuJoCo library it calls, and its guards.
 
-    def __init__(self) -> None:
+    Attributes:
+        version: The pinned engine release, or ``None`` for the installed bindings.
+        target: Name of the library's FFI target.
+        mj: The MuJoCo library.
+        lib: The ffi library.
+    """
+
+    def __init__(self, version: str | None) -> None:
         """Load both libraries, check that they match, and register the FFI target.
 
         Raises:
-            RuntimeError: If the library is missing or does not match the installed MuJoCo.
+            RuntimeError: If the library is missing or does not match its MuJoCo.
         """
         if os.environ.get("MJNAX_NATIVE", "1") == "0":
             raise RuntimeError("disabled by MJNAX_NATIVE=0")
-        path = pathlib.Path(__file__).parent / f"libmjnax_native{SUFFIX}"
-        if not path.exists():
-            raise RuntimeError(f"{path.name} is not built")
+        try:
+            path = mjnax_engines.ffi_library(version)
+        except (FileNotFoundError, ValueError) as error:
+            raise RuntimeError(str(error)) from error
+        self.version = version
         lib = ctypes.CDLL(str(path))
-        if lib.mjnax_version() != functions.mj_version():
-            raise RuntimeError(
-                f"built for MuJoCo {lib.mjnax_version()}, installed {functions.mj_version()}"
-            )
+        self.mj = mj = self._mujoco() if version is None else self._engine(version)
+        if lib.mjnax_version() != mj.mj_version():
+            raise RuntimeError(f"built for MuJoCo {lib.mjnax_version()}, loaded {mj.mj_version()}")
         lib.mjnax_outputs.restype = ctypes.c_char_p
         if lib.mjnax_outputs().decode().split(",") != list(OUTPUTS):
-            raise RuntimeError("outputs differ from mjnax_native.OUTPUTS")
-        mj = self._mujoco()
-        try:
-            fns = [ctypes.cast(getattr(mj, name), ctypes.c_void_p).value for name in FUNCTIONS]
-        except AttributeError as error:
-            raise RuntimeError(f"MuJoCo does not export {error}") from error
-        self.fixed = [ctypes.c_void_p.in_dll(mj, name) for name in FIXED]
+            raise RuntimeError("outputs differ from mjnax.env.native.OUTPUTS")
+        found = [getattr(mj, name, None) for name in FUNCTIONS]
+        fns = [None if fn is None else ctypes.cast(fn, ctypes.c_void_p).value for fn in found]
+        self.fixed = [] if version is not None else [ctypes.c_void_p.in_dll(mj, n) for n in FIXED]
         self.also = [value.value for value in self.fixed]
-        if os.environ.get("MJNAX_TIMERS", "0") != "1":
+        if self.fixed and os.environ.get("MJNAX_TIMERS", "0") != "1":
             self.fixed[FIXED.index("mjcb_time")].value = None
         self.values = [value.value for value in self.fixed]
+        hook = None if version is None else ctypes.c_void_p.in_dll(mj, "mju_user_error")
         array = ctypes.c_void_p * len(self.fixed)
-        lib.mjnax_init(
+        status = lib.mjnax_init(
             (ctypes.c_void_p * len(fns))(*fns),
             array(*[ctypes.addressof(value) for value in self.fixed]),
             array(*self.values),
             array(*self.also),
             len(self.fixed),
+            None if hook is None else ctypes.byref(hook),
         )
+        if status != 0:
+            raise RuntimeError(f"MuJoCo {lib.mjnax_version()} lacks a function the library needs")
         lib.mjnax_set_threads.restype = ctypes.c_int
         lib.mjnax_set_threads(_default_threads())
         lib.mjnax_acquire.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int]
         lib.mjnax_release.argtypes = [ctypes.c_int64, ctypes.c_int64]
-        jax.ffi.register_ffi_target(TARGET, jax.ffi.pycapsule(lib.MjnaxMujoco), platform="cpu")
+        self.target = f"mjnax_mujoco_{lib.mjnax_version()}"
+        jax.ffi.register_ffi_target(self.target, jax.ffi.pycapsule(lib.MjnaxMujoco), platform="cpu")
         self.lib = lib
+
+    @staticmethod
+    def _engine(version: str) -> ctypes.CDLL:
+        """The pinned release's library, opened as :class:`~mjnax.env.engine.Engine` does."""
+        mode = getattr(os, "RTLD_LOCAL", 0) | getattr(os, "RTLD_DEEPBIND", 0)
+        return ctypes.CDLL(str(mjnax_engines.library(version)), mode=mode)
 
     @staticmethod
     def _mujoco() -> ctypes.CDLL:
@@ -168,8 +184,11 @@ class _Native:
     def callbacks_unset(self) -> bool:
         """Whether no user callback or handler is set in MuJoCo, through the bindings or not.
 
-        The bindings' own defaults, such as the C++ timer in ``mjcb_time``, are allowed.
+        The bindings' own defaults, such as the C++ timer in ``mjcb_time``, are allowed. A
+        pinned engine's library is mjnax's alone, so it has no such globals to check.
         """
+        if self.version is not None:
+            return True
         getters = [getattr(mujoco, f"get_{name}", None) for name in FIXED]
         if any(get is not None and get() is not None for get in getters):
             return False
@@ -188,23 +207,23 @@ def _default_threads() -> int:
 
 
 @functools.cache
-def _native() -> _Native | str:
-    """The loaded library, or why it could not load."""
+def _native(version: str | None = None) -> _Native | str:
+    """The loaded library of a MuJoCo release, or why it could not load."""
     try:
-        return _Native()
+        return _Native(version)
     except (OSError, RuntimeError) as error:
         return str(error)
 
 
-def available() -> bool:
-    """Whether the native op can run now: loaded, and no Python-reaching callback set."""
-    native = _native()
+def available(version: str | None = None) -> bool:
+    """Whether a release's native op can run now: loaded, and no Python-reaching callback."""
+    native = _native(version)
     return isinstance(native, _Native) and native.callbacks_unset()
 
 
-def reason() -> str | None:
-    """Why the native op cannot run, or ``None`` if it can."""
-    native = _native()
+def reason(version: str | None = None) -> str | None:
+    """Why a release's native op cannot run, or ``None`` if it can."""
+    native = _native(version)
     if isinstance(native, str):
         return native
     if not native.callbacks_unset():
@@ -212,58 +231,81 @@ def reason() -> str | None:
     return None
 
 
-def threads() -> int:
-    """Size of the native pool, fixed at its first use.
+def threads(version: str | None = None) -> int:
+    """Size of a release's native pool, fixed at its first use.
 
     Raises:
         RuntimeError: If the library is not loaded.
     """
-    return _loaded().lib.mjnax_set_threads(0)
+    return _loaded(version).lib.mjnax_set_threads(0)
 
 
-def _loaded() -> _Native:
-    """The loaded library.
+def _loaded(version: str | None = None) -> _Native:
+    """The loaded library of a MuJoCo release.
 
     Raises:
         RuntimeError: If it is not loaded.
     """
-    native = _native()
+    native = _native(version)
     if isinstance(native, str):
-        raise RuntimeError(f"mjnax-native is unavailable: {native}")
+        raise RuntimeError(f"mjnax's ffi library is unavailable: {native}")
     return native
 
 
 class Context:
     """Native state of one model, shared by models with equal bytes.
 
-    The native side copies the model once; later changes to ``mj_model`` are not seen.
+    The native side copies the model once; later changes to the model are not seen.
     The context lives while this object does; executables that call it keep it alive.
 
     Attributes:
         key: Fingerprint of the model and settings, as two signed 64-bit integers.
+        target: FFI target of the library that steps the model.
     """
 
-    def __init__(self, mj_model: structs.MjModel, contact_forces: bool) -> None:
+    def __init__(self, model: Any, contact_forces: bool, version: str | None) -> None:
         """Fingerprint the model and acquire its native context.
+
+        Args:
+            model: The bindings' ``MjModel``, or the pinned engine's ``Engine``.
+            contact_forces: Run ``mj_rnePostConstraint`` after each step.
+            version: The engine's release, or ``None`` for the bindings.
 
         Raises:
             RuntimeError: If the library is not loaded or the model cannot be copied.
         """
-        lib = _loaded().lib
-        size = functions.mj_sizeModel(mj_model)
-        buffer = np.zeros(size, np.uint8)
-        functions.mj_saveModel(mj_model, None, buffer)
-        digest = hashlib.sha256()
-        digest.update(f"mjnax-native {functions.mj_version()} {int(contact_forces)} ".encode())
-        digest.update(buffer.tobytes())
-        raw = digest.digest()
+        native = _loaded(version)
+        if version is None:
+            address = model._address
+            buffer = np.zeros(functions.mj_sizeModel(model), np.uint8)
+            functions.mj_saveModel(model, None, buffer)
+            data = buffer.tobytes()
+        else:
+            address, mj = model._model, native.mj
+            mj.mj_sizeModel.restype = ctypes.c_int
+            mj.mj_sizeModel.argtypes = [ctypes.c_void_p]
+            mj.mj_saveModel.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_void_p,
+                ctypes.c_int,
+            )
+            size = mj.mj_sizeModel(address)
+            raw = ctypes.create_string_buffer(size)
+            mj.mj_saveModel(address, None, raw, size)
+            data = raw.raw
+        digest = hashlib.sha256(f"mjnax {native.target} {int(contact_forces)} ".encode())
+        digest.update(data)
+        raw_digest = digest.digest()
         self.key = (
-            int.from_bytes(raw[:8], "little", signed=True),
-            int.from_bytes(raw[8:16], "little", signed=True),
+            int.from_bytes(raw_digest[:8], "little", signed=True),
+            int.from_bytes(raw_digest[8:16], "little", signed=True),
         )
-        status = lib.mjnax_acquire(*self.key, mj_model._address, int(contact_forces))
+        self.target = native.target
+        lib = native.lib
+        status = lib.mjnax_acquire(*self.key, address, int(contact_forces))
         if status != 0:
-            raise RuntimeError(f"mjnax-native could not copy the model (status {status})")
+            raise RuntimeError(f"mjnax could not copy the model (status {status})")
         key_hi, key_lo = self.key
         weakref.finalize(self, lib.mjnax_release, key_hi, key_lo)
 
@@ -272,12 +314,19 @@ _contexts: weakref.WeakKeyDictionary[Any, Context] = weakref.WeakKeyDictionary()
 _contexts_lock = threading.Lock()
 
 
-def context(owner: Any, mj_model: structs.MjModel, contact_forces: bool) -> Context:
-    """The context of ``owner``, created on first use and freed with it."""
+def context(owner: Any, model: Any, contact_forces: bool, version: str | None = None) -> Context:
+    """The context of ``owner``, created on first use and freed with it.
+
+    Args:
+        owner: Object whose lifetime bounds the context's.
+        model: The bindings' ``MjModel``, or the pinned engine's ``Engine``.
+        contact_forces: Run ``mj_rnePostConstraint`` after each step.
+        version: The engine's release, or ``None`` for the bindings.
+    """
     with _contexts_lock:
         found = _contexts.get(owner)
         if found is None:
-            found = _contexts[owner] = Context(mj_model, contact_forces)
+            found = _contexts[owner] = Context(model, contact_forces, version)
         return found
 
 
@@ -303,7 +352,7 @@ def call(
     dtype = jnp.result_type(*inputs)
     outs = tuple((tuple(shape), np.dtype(dtype).name) for shape in shapes)
     _live[ctx.key] = ctx
-    return _p.bind(*inputs, key=ctx.key, op=op, nstep=nstep, outs=outs)
+    return _p.bind(*inputs, key=ctx.key, target=ctx.target, op=op, nstep=nstep, outs=outs)
 
 
 # Live contexts by key. Primitive parameters hold only the key, since JAX caches keep
@@ -317,7 +366,9 @@ dispatch.simple_impl(_p)
 
 
 @_p.def_abstract_eval
-def _abstract(*args: Any, key: tuple[int, int], op: int, nstep: int, outs: Any) -> list[Any]:
+def _abstract(
+    *args: Any, key: tuple[int, int], target: str, op: int, nstep: int, outs: Any
+) -> list[Any]:
     """Output avals from the declared shapes."""
     return [jax.core.ShapedArray(shape, np.dtype(dtype)) for shape, dtype in outs]
 
@@ -345,9 +396,9 @@ def _lower(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
     """
     context = _live.get(params["key"])
     if context is None:
-        raise RuntimeError("mjnax-native: the context of this call is gone")
+        raise RuntimeError("mjnax: the context of this call is gone")
     ctx.module_context.add_keepalive(context)
-    rule = jax.ffi.ffi_lowering(TARGET)
+    rule = jax.ffi.ffi_lowering(params["target"])
     key_hi, key_lo = params["key"]
     return rule(
         ctx,

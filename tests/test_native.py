@@ -20,10 +20,9 @@ from mujoco import _callbacks as callbacks
 from mujoco import _structs as structs
 
 import mjnax.env as mx
-from mjnax.env import physics
+from mjnax.env import native, physics
 from mjnax.env.env import Box, Discrete
 
-native = pytest.importorskip("mjnax_native")
 pytestmark = pytest.mark.skipif(not native.available(), reason=str(native.reason()))
 
 WORLDS, STEPS = 6, 8
@@ -220,7 +219,7 @@ SCRIPT = """
 import sys, numpy as np, jax
 import mjnax.env as mx
 from mjnax.env import physics
-import mjnax_native
+from mjnax.env import native
 env = mx.make("gymnasium/Hopper-v5", autoreset="sync", backend=physics.Mujoco)
 n = int(sys.argv[2])
 keys = jax.random.split(jax.random.key(0), n)
@@ -230,7 +229,7 @@ step = jax.jit(jax.vmap(env.step))
 for _ in range(3):
     res, state = step(keys, acts, state)
 np.save(sys.argv[1], np.asarray(state.data.qpos))
-print(mjnax_native.threads(), sys.argv[3] if len(sys.argv) > 3 else "")
+print(native.threads(), sys.argv[3] if len(sys.argv) > 3 else "")
 """
 
 
@@ -357,7 +356,7 @@ FORK_SCRIPT = """
 import ctypes, os, sys, numpy as np, jax, jax.numpy as jnp
 from mujoco import _structs as structs
 from mjnax.env import physics
-import mjnax_native as native
+from mjnax.env import native
 
 model = structs.MjModel.from_xml_string(sys.argv[1])
 sim = physics.Mujoco(model)

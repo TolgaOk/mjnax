@@ -1,8 +1,8 @@
 // Batched, threaded C MuJoCo steps as an XLA FFI custom call.
 //
-// Compiled against the headers of one MuJoCo release; every MuJoCo function is
-// reached through pointers that Python resolves from the library the bindings
-// already loaded. A process-wide pool of native threads steps the worlds of a
+// Compiled once per MuJoCo release, against its headers; every MuJoCo function is
+// reached through pointers that Python resolves from that release's library, already
+// loaded in the process. A process-wide pool of native threads steps the worlds of a
 // batch, each on its own reused mjData, and writes straight into XLA buffers.
 
 #include <mujoco/mujoco.h>
@@ -15,6 +15,7 @@
 #include <csetjmp>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -36,13 +37,21 @@
 #define MJNAX_EXPORT __attribute__((visibility("default")))
 #endif
 
+// MuJoCo 3 added the state functions; MuJoCo 4.1 the thread-local log handler,
+// sleeping, and IPC.
+#define MJNAX_HAS_STATE (mjVERSION_HEADER >= 300)
+#define MJNAX_HAS_LOG_HANDLER (mjVERSION_HEADER >= 410)
+#define MJNAX_HAS_SLEEP (mjVERSION_HEADER >= 410)
+
 namespace ffi = xla::ffi;
 
 namespace {
 
 // ---------------------------------------------------------------- MuJoCo API
 
+#if MJNAX_HAS_LOG_HANDLER
 typedef mjfLogHandler (*SetTlsLogHandler)(mjfLogHandler);
+#endif
 
 struct Api {
   decltype(&mj_copyModel) copy_model = nullptr;
@@ -53,10 +62,14 @@ struct Api {
   decltype(&mj_forward) forward = nullptr;
   decltype(&mj_step) step = nullptr;
   decltype(&mj_rnePostConstraint) rne_post_constraint = nullptr;
+#if MJNAX_HAS_LOG_HANDLER
   SetTlsLogHandler set_tls_log_handler = nullptr;
+#endif
+#if MJNAX_HAS_STATE
   decltype(&mj_stateSize) state_size = nullptr;
   decltype(&mj_getState) get_state = nullptr;
   decltype(&mj_setState) set_state = nullptr;
+#endif
   // Process globals that must keep one of two values given at init: a callback
   // set there later could run Python on a native thread without the GIL.
   struct Fixed {
@@ -227,6 +240,7 @@ struct Job {
 thread_local std::jmp_buf* tls_jmp = nullptr;
 thread_local char tls_error[2048];
 
+#if MJNAX_HAS_LOG_HANDLER
 void ErrorHandler(const mjLogMessage* msg) {
   if (msg->level != mjLOG_ERROR) {
     // Info and debug messages are opt-in topics, off by default.
@@ -240,6 +254,18 @@ void ErrorHandler(const mjLogMessage* msg) {
   }
   std::longjmp(*tls_jmp, 1);
 }
+#else
+// The release's mju_user_error, set once: its library is loaded for mjnax alone. Outside
+// a world an error ends the process, as MuJoCo's default handler does.
+void ErrorHandler(const char* msg) {
+  if (tls_jmp == nullptr) {
+    std::fprintf(stderr, "ERROR: %s\n", msg);
+    std::exit(EXIT_FAILURE);
+  }
+  std::snprintf(tls_error, sizeof(tls_error), "%s", msg);
+  std::longjmp(*tls_jmp, 1);
+}
+#endif
 
 template <typename T>
 void Load(mjData* d, const mjModel* m, const Field& f, const T* src) {
@@ -272,10 +298,12 @@ void Restart(const Context* ctx, mjData* d) {
     g_api->reset_data(m, d);
     return;
   }
+#if MJNAX_HAS_STATE
   g_api->set_state(m, d, ctx->initial.data(), mjSTATE_INTEGRATION);
   std::memset(d->warning, 0, sizeof(d->warning));
   std::memset(d->cfrc_ext, 0, sizeof(mjtNum) * 6 * m->nbody);
   std::memset(d->sensordata, 0, sizeof(mjtNum) * m->nsensordata);
+#endif
 }
 
 // One world, in a frame without objects that need destruction, since an error
@@ -316,7 +344,9 @@ bool RunWorld(const Job& job, mjData* d, int64_t i) {
   std::jmp_buf buf;
   std::jmp_buf* prev_jmp = tls_jmp;
   tls_jmp = &buf;
+#if MJNAX_HAS_LOG_HANDLER
   mjfLogHandler prev_handler = g_api->set_tls_log_handler(&ErrorHandler);
+#endif
   volatile bool ok = true;
   if (setjmp(buf) == 0) {
     if (job.f64) {
@@ -327,7 +357,9 @@ bool RunWorld(const Job& job, mjData* d, int64_t i) {
   } else {
     ok = false;
   }
+#if MJNAX_HAS_LOG_HANDLER
   g_api->set_tls_log_handler(prev_handler);
+#endif
   // An error leaves the stack and arena marked; a full reset clears them.
   if (!ok) g_api->reset_data(job.ctx->model, d);
   tls_jmp = prev_jmp;
@@ -521,12 +553,20 @@ MJNAX_EXPORT const char* mjnax_outputs() {
 
 MJNAX_EXPORT int mjnax_version() { return mjVERSION_HEADER; }
 
-// Set the MuJoCo functions once. ``fns`` holds the 9 function pointers in the
-// order of Api; ``fixed`` the addresses of globals that must hold one of their
-// values in ``values`` or ``also``.
+// Set the MuJoCo functions once; returns 0, or 1 if one the release has is missing.
+//
+// ``fns`` holds, in this order: mj_copyModel, mj_deleteModel, mj_makeData,
+// mj_deleteData, mj_resetData, mj_forward, mj_step, mj_rnePostConstraint,
+// _mjPRIVATE_setTlsLogHandler, mj_stateSize, mj_getState, mj_setState; entries the
+// release lacks are NULL. ``fixed`` holds the addresses of globals that must keep one
+// of their values in ``values`` or ``also``. ``error_hook`` is the address of the
+// release's ``mju_user_error`` if it has no log handler, else NULL.
 MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* const* values,
-                            void* const* also, int nfixed) {
+                            void* const* also, int nfixed, void** error_hook) {
   if (g_api != nullptr) return 0;
+  for (int k = 0; k < 8; ++k) {
+    if (fns[k] == nullptr) return 1;
+  }
   Api* api = new Api();
   api->copy_model = reinterpret_cast<decltype(api->copy_model)>(fns[0]);
   api->delete_model = reinterpret_cast<decltype(api->delete_model)>(fns[1]);
@@ -536,10 +576,19 @@ MJNAX_EXPORT int mjnax_init(void* const* fns, void* const* const* fixed, void* c
   api->forward = reinterpret_cast<decltype(api->forward)>(fns[5]);
   api->step = reinterpret_cast<decltype(api->step)>(fns[6]);
   api->rne_post_constraint = reinterpret_cast<decltype(api->rne_post_constraint)>(fns[7]);
+#if MJNAX_HAS_LOG_HANDLER
+  if (fns[8] == nullptr) return 1;
   api->set_tls_log_handler = reinterpret_cast<SetTlsLogHandler>(fns[8]);
+#else
+  if (error_hook == nullptr) return 1;
+  *reinterpret_cast<void (**)(const char*)>(error_hook) = &ErrorHandler;
+#endif
+#if MJNAX_HAS_STATE
+  if (fns[9] == nullptr || fns[10] == nullptr || fns[11] == nullptr) return 1;
   api->state_size = reinterpret_cast<decltype(api->state_size)>(fns[9]);
   api->get_state = reinterpret_cast<decltype(api->get_state)>(fns[10]);
   api->set_state = reinterpret_cast<decltype(api->set_state)>(fns[11]);
+#endif
   for (int k = 0; k < nfixed; ++k) api->fixed.push_back({fixed[k], values[k], also[k]});
   g_api = api;
 #if !defined(_WIN32)
@@ -570,8 +619,14 @@ MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* mo
       return 2;
     }
     ctx->contact_forces = contact_forces != 0;
+#if MJNAX_HAS_STATE
+#if MJNAX_HAS_SLEEP
     // Sleep and IPC keep bookkeeping outside the integration state.
-    if ((ctx->model->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) == 0) {
+    bool full_reset = (ctx->model->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) != 0;
+#else
+    bool full_reset = false;
+#endif
+    if (!full_reset) {
       mjData* d = g_api->make_data(ctx->model);
       if (d == nullptr) {
         g_registry->contexts.erase(key);
@@ -581,6 +636,7 @@ MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* mo
       g_api->get_state(ctx->model, d, ctx->initial.data(), mjSTATE_INTEGRATION);
       g_api->delete_data(d);
     }
+#endif
     slot = ctx;
   }
   ++slot->owners;

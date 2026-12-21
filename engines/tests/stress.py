@@ -1,7 +1,7 @@
 """Build ``pool_stress`` with ThreadSanitizer and run it.
 
 Usage:
-    python native/tests/stress.py [--source FILE] [--pool N] [--callers N] [--iterations N]
+    python engines/tests/stress.py [--pool N] [--callers N] [--iterations N]
 """
 
 import argparse
@@ -18,7 +18,7 @@ ROOT = HERE.parent.parent
 
 
 def main() -> None:
-    """Compile the harness against ``--source`` and run it on the Humanoid model."""
+    """Compile the harness with the ffi library and run it on the Humanoid model."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pool", type=int, default=10)
     parser.add_argument("--callers", type=int, default=4)

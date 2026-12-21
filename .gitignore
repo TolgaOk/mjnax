@@ -32,4 +32,5 @@ MUJOCO_LOG.TXT
 docs/wiki/Design.md
 
 # Native builds
-native/mjnax_native/libmjnax_native.*
+engines/mjnax_engines/mujoco-*/
+engines/mjnax_engines/libmjnax_ffi.*

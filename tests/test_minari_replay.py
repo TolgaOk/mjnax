@@ -23,7 +23,6 @@ import mjnax.data
 import mjnax.env
 
 pytestmark = pytest.mark.download
-pytest.importorskip("mjnax_engines")
 EXACT = sys.platform == "linux" and platform.machine() == "x86_64"
 STEPS = 1000 if EXACT else 50
 
