@@ -39,7 +39,7 @@ env = mjnax.env.make("gymnasium/Hopper-v5")
 state = env.init(key)
 
 init_obs, init_state = env.reset(key, state)
-out, state = env.step(key, act, init_state) 
+out, state = env.step(key, act, init_state)
 # out.nobs, out.rew, out.term, out.trun
 ```
 
@@ -62,9 +62,11 @@ def step(carry, key):
     out, state = env.step(key, policy(obs), state)
     return (out.nobs, state), out.rew
 
+
 @jax.vmap
 def episode(keys):
     return jax.lax.scan(step, (init_obs, init_state), keys)
+
 
 _, rewards = jax.jit(episode)(keys)
 ```
