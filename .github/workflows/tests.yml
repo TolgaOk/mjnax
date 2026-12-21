@@ -1,0 +1,32 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: lint, types, and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      MUJOCO_GL: osmesa
+      PYOPENGL_PLATFORM: osmesa
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Install OSMesa for headless rendering
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y libosmesa6
+      - name: Sync
+        run: uv sync --locked
+      - name: Build the engines
+        run: uv run python engines/build.py --inplace
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Types
+        run: uv run ty check
+      - name: Tests
+        run: uv run pytest -q -p no:cacheprovider
