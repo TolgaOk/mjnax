@@ -8,7 +8,7 @@ from typing import Any, ClassVar, Protocol
 from mujoco import _structs as structs
 
 from mjnax.env import classic, gym, gymnasium, playground
-from mjnax.env.env import AutoReset, Env
+from mjnax.env.env import AutoReset, Env, Restart
 
 
 class Recipe(Protocol):
@@ -45,13 +45,15 @@ def recipe(name: str) -> Recipe:
     return _REGISTRY[name]
 
 
-def make(name: str, autoreset: AutoReset = "off", **overrides: Any) -> Env[Any, Any, Any]:
+def make(
+    name: str, autoreset: AutoReset = "off", restart: Restart = "fresh", **overrides: Any
+) -> Env[Any, Any, Any]:
     """Build a registered environment with recipe fields overridden.
 
     Args:
         name: Qualified name such as ``"mjnax/Pendulum-v0"``.
-        autoreset: ``"off"``, ``"cached"``, ``"fresh"``, or ``"fresh_nosync"``; see
-            :class:`Env`.
+        autoreset: ``"off"``, ``"sync"``, or ``"nosync"``; see :class:`Env`.
+        restart: ``"fresh"`` or ``"cached"``; see :class:`Env`.
         **overrides: Recipe fields to replace, such as ``reset_noise_scale``.
 
     Returns:
@@ -61,4 +63,4 @@ def make(name: str, autoreset: AutoReset = "off", **overrides: Any) -> Env[Any, 
         ValueError: If ``name`` is not registered.
     """
     env = dataclasses.replace(recipe(name), **overrides).build()
-    return env if autoreset == "off" else dataclasses.replace(env, autoreset=autoreset)
+    return dataclasses.replace(env, autoreset=autoreset, restart=restart)

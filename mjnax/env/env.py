@@ -110,26 +110,31 @@ def check_space(tree: chex.ArrayTree, space: Space) -> None:
     jax.tree.map(lambda box, leaf: chex.assert_shape(leaf, box.shape), space, tree)
 
 
-type AutoReset = Literal["off", "cached", "fresh", "fresh_nosync"]
+type AutoReset = Literal["off", "sync", "nosync"]
+type Restart = Literal["fresh", "cached"]
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Env[Data, Obs, Act]:
     """Advance a task on a physics backend, optionally resetting finished episodes.
 
+    ``restart`` sets what an episode restarts from, in ``reset`` and in autoresets:
+
+    - ``"fresh"`` draws a new start from ``task.reset`` with the given key.
+    - ``"cached"`` returns to the start that ``init`` drew for the world, ignoring the
+      key; ``init`` draws a new one.
+
     With ``autoreset="off"``, episodes never end on their own: the caller resets worlds
     and applies ``spec.max_eps_len``. Otherwise the environment truncates at
-    ``spec.max_eps_len`` and resets on the step after an episode ends, as Gymnasium's
+    ``spec.max_eps_len`` and restarts on the step after an episode ends, as Gymnasium's
     next-step autoreset does: that step ignores its action, starts a new episode, and
-    returns its first observation with zero reward and both flags false.
+    returns its first observation with zero reward and both flags false. A fresh restart
+    under ``vmap`` runs:
 
-    - ``"cached"`` restarts from the state the world was created or last reset at.
-    - ``"fresh"`` draws the new episode from ``task.reset`` with the step's key. Under
-      ``vmap``, the reset runs only on steps where some world needs one; on GPU, deciding
-      that waits for the device on every step, which suits ``jax.lax.scan``.
-    - ``"fresh_nosync"`` gives the same results as ``"fresh"``, but resets every world on
-      every step and keeps the reset where needed, without waiting for the device, which
-      suits Python loops.
+    - with ``"sync"``, only on steps where some world needs one; on GPU, deciding that
+      waits for the device on every step, which suits ``jax.lax.scan``.
+    - with ``"nosync"``, on every step for every world, keeping it where needed, without
+      waiting for the device, which suits Python loops. Results equal ``"sync"``.
 
     Type parameters:
         Data: Physics data threaded through steps.
@@ -156,7 +161,8 @@ class Env[Data, Obs, Act]:
         spec: Observation and action spaces, timestep, and episode limit.
         physics: Backend that advances the MuJoCo model.
         task: Observation, reward, termination, and reset semantics.
-        autoreset: ``"off"``, ``"cached"``, ``"fresh"``, or ``"fresh_nosync"``.
+        autoreset: ``"off"``, ``"sync"``, or ``"nosync"``.
+        restart: ``"fresh"`` or ``"cached"``.
 
     Public dataclasses:
         Step: Outcome of one control step.
@@ -174,13 +180,14 @@ class Env[Data, Obs, Act]:
     physics: Physics[Data]
     task: Task[Data, Obs, Act]
     autoreset: AutoReset = "off"
+    restart: Restart = "fresh"
 
     def __post_init__(self) -> None:
-        """Validate the autoreset mode."""
-        if self.autoreset not in ("off", "cached", "fresh", "fresh_nosync"):
-            raise ValueError(
-                f"Unknown autoreset {self.autoreset!r}; use off, cached, fresh, or fresh_nosync"
-            )
+        """Validate the autoreset and restart modes."""
+        if self.autoreset not in ("off", "sync", "nosync"):
+            raise ValueError(f"Unknown autoreset {self.autoreset!r}; use off, sync, or nosync")
+        if self.restart not in ("fresh", "cached"):
+            raise ValueError(f"Unknown restart {self.restart!r}; use fresh or cached")
 
     @dataclass
     class Step[O]:
@@ -207,7 +214,7 @@ class Env[Data, Obs, Act]:
                 that every leaf belongs to this world.
             t: Steps taken in the current episode; counted only with autoreset.
             done: Whether the last step ended the episode; tracked only with autoreset.
-            first: Snapshot the world restarts from with ``autoreset="cached"``, else
+            first: Snapshot the world restarts from with ``restart="cached"``, else
                 ``None``.
         """
 
@@ -217,15 +224,23 @@ class Env[Data, Obs, Act]:
         first: S | None = None
 
     def init(self, key: jax.Array) -> Env.State[Data]:
-        """Create the state of one world at a reset."""
+        """Create the state of one world at a fresh start, kept with ``restart="cached"``."""
         data = self.task.reset(key, self.physics)
         return self.State(data=self.physics.detach(data), first=self._first(data))
 
     def reset(self, key: jax.Array, state: Env.State[Data]) -> tuple[Obs, Env.State[Data]]:
-        """Begin an episode and return its first observation."""
-        data = self.task.reset(key, self.physics)
-        first = self._first(data) if self.autoreset == "cached" else state.first
-        state = self.State(data=self.physics.detach(data), first=first)
+        """Begin an episode and return its first observation.
+
+        Raises:
+            ValueError: If ``restart="cached"`` and the state holds no cached start.
+        """
+        if self.restart == "fresh":
+            data = self.physics.detach(self.task.reset(key, self.physics))
+        elif state.first is None:
+            raise ValueError("restart='cached' needs a state from init of this env")
+        else:
+            data = self.physics.where(jnp.bool_(True), state.first, state.data)
+        state = self.State(data=data, first=state.first)
         return self.task.obs(data), state
 
     def step(
@@ -252,14 +267,14 @@ class Env[Data, Obs, Act]:
         t = state.t + 1
         limit = self.spec.max_eps_len
         trun = jnp.bool_(False) if limit is None else t >= limit
-        if self.autoreset == "fresh":
-            data = self._reset_done(key, state.done, data)
-        elif self.autoreset == "fresh_nosync":
-            data = self.physics.where(state.done, self.task.reset(key, self.physics), data)
-        elif state.first is None:
-            raise ValueError("autoreset='cached' needs a state from init or reset of this env")
-        else:
+        if self.restart == "cached":
+            if state.first is None:
+                raise ValueError("restart='cached' needs a state from init of this env")
             data = self.physics.where(state.done, state.first, data)
+        elif self.autoreset == "sync":
+            data = self._reset_done(key, state.done, data)
+        else:
+            data = self.physics.where(state.done, self.task.reset(key, self.physics), data)
         restart = state.done
         next_state = dataclasses.replace(
             state,
@@ -304,11 +319,11 @@ class Env[Data, Obs, Act]:
         return self.task.obs(state.data)
 
     def _first(self, data: Data) -> Any:
-        """Snapshot of ``data`` to restart from with ``autoreset="cached"``, else ``None``.
+        """Snapshot of ``data`` to restart from with ``restart="cached"``, else ``None``.
 
         A copy, so that donating the state never donates one buffer twice.
         """
-        if self.autoreset != "cached":
+        if self.restart != "cached":
             return None
         return jax.tree.map(jnp.copy, self.physics.snapshot(data))
 
