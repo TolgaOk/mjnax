@@ -7,7 +7,14 @@ version = "0.2.0"
 requires-python = ">=3.13"
 readme = "README.md"
 description = "MuJoCo environments and offline datasets as JAX components."
-license = {text = "MIT License"}
+license = "MIT AND Apache-2.0"
+license-files = [
+    "LICENSE",
+    "mjnax/assets/gym/LICENSE",
+    "mjnax/assets/gym/original/LICENSE",
+    "mjnax/assets/gymnasium/LICENSE",
+    "mjnax/assets/playground/LICENSE",
+]
 dependencies = [
     "chex==0.1.92",
     "h5py==3.16.0",
