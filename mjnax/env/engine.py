@@ -61,6 +61,7 @@ class Struct:
         """View of a fixed-size field."""
         size = field["itemsize"] * field["count"]
         buffer = (ctypes.c_char * size).from_address(self._address + field["offset"])
+        buffer._struct = self  # type: ignore[attr-defined]
         return np.frombuffer(buffer, DTYPES[field["type"]])
 
     def __getattr__(self, name: str) -> Any:
@@ -84,6 +85,7 @@ class Struct:
         if count == 0 or pointer is None:
             return np.zeros(shape, dtype)
         buffer = (ctypes.c_char * (count * field["itemsize"])).from_address(pointer)
+        buffer._struct = self  # type: ignore[attr-defined]
         return np.frombuffer(buffer, dtype).reshape(shape)
 
     def __setattr__(self, name: str, value: Any) -> None:

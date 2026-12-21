@@ -8,9 +8,11 @@ floating-point rounding elsewhere.
 
 import copy
 import dataclasses
+import gc
 import json
 import platform
 import sys
+import weakref
 from pathlib import Path
 from typing import cast
 
@@ -173,6 +175,21 @@ def test_engine_physics_deep_copies_and_steps_as_the_original():
     qvel = jnp.linspace(-1, 1, 24).reshape(4, 6)
     ours, theirs = (jax.jit(jax.vmap(p.init))(qpos, qvel) for p in (phys, twin))
     np.testing.assert_array_equal(np.asarray(ours.xpos), np.asarray(theirs.xpos))
+
+
+def test_engine_arrays_keep_their_engine_alive():
+    path = cast(physics.Mujoco, mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics)
+    engine = Engine("3.1.6", cast(Engine, path.engine).path)
+    qpos0, opt = engine.model.qpos0, engine.model.opt
+    expected = qpos0.copy()
+    ref = weakref.ref(engine)
+    del engine
+    gc.collect()
+    assert ref() is not None
+    del opt
+    gc.collect()
+    assert ref() is not None
+    np.testing.assert_array_equal(qpos0, expected)
 
 
 def test_engine_rejects_mjx_backends():
