@@ -324,8 +324,27 @@ class Context:
         status = lib.mjnax_acquire(*self.key, address, int(contact_forces))
         if status != 0:
             raise RuntimeError(f"mjnax could not copy the model (status {status})")
-        key_hi, key_lo = self.key
-        weakref.finalize(self, lib.mjnax_release, key_hi, key_lo)
+        with _live_lock:
+            _live.setdefault(self.key, weakref.WeakSet()).add(self)
+        weakref.finalize(self, _release, lib, self.key)
+
+
+def _release(lib: ctypes.CDLL, key: tuple[int, int]) -> None:
+    """Drop a context's native owner, and its key once no context of it is alive."""
+    lib.mjnax_release(*key)
+    with _live_lock:
+        if key in _live and not list(_live[key]):
+            del _live[key]
+
+
+def _alive(key: tuple[int, int], owned: bool = False) -> Context | None:
+    """A live context of ``key``, with a live owner if ``owned``, or ``None``."""
+    with _live_lock:
+        found = list(_live.get(key, ()))
+    for context in found:
+        if not owned or (context.owner is not None and context.owner() is not None):
+            return context
+    return None
 
 
 _contexts: weakref.WeakKeyDictionary[Any, Context] = weakref.WeakKeyDictionary()
@@ -369,13 +388,14 @@ def call(
     """
     dtype = jnp.result_type(*inputs)
     outs = tuple((tuple(shape), np.dtype(dtype).name) for shape in shapes)
-    _live[ctx.key] = ctx
     return _p.bind(*inputs, key=ctx.key, target=ctx.target, op=op, nstep=nstep, outs=outs)
 
 
-# Live contexts by key. Primitive parameters hold only the key, since JAX caches keep
-# parameters alive; executables hold the context through a keepalive instead.
-_live: weakref.WeakValueDictionary[tuple[int, int], Context] = weakref.WeakValueDictionary()
+# Every live context by key; equal models share a key and one native context. Primitive
+# parameters hold only the key, since JAX caches keep parameters alive; executables hold
+# a context through a keepalive instead.
+_live: dict[tuple[int, int], weakref.WeakSet[Context]] = {}
+_live_lock = threading.Lock()
 
 
 _p = Primitive("mjnax_mujoco")
@@ -393,7 +413,7 @@ def _impl(*args: Any, **params: Any) -> Any:
     Raises:
         RuntimeError: If the context or its owner is gone.
     """
-    context = _live.get(params["key"])
+    context = _alive(params["key"], owned=True)
     owner = None if context is None or context.owner is None else context.owner()
     if owner is None:
         raise RuntimeError("mjnax: the context of this call is gone")
@@ -436,7 +456,7 @@ def _lower(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
     Raises:
         RuntimeError: If no context of the key is alive.
     """
-    context = _live.get(params["key"])
+    context = _alive(params["key"])
     if context is None:
         raise RuntimeError("mjnax: the context of this call is gone")
     ctx.module_context.add_keepalive(context)

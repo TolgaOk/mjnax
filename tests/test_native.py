@@ -353,6 +353,18 @@ def test_a_bad_thread_count_names_the_variable(value: str, monkeypatch: Any):
         native._default_threads()
 
 
+def test_dropping_an_env_with_an_equal_model_keeps_the_other_compiling():
+    keys = jax.random.split(jax.random.key(0), 4)
+    train = mx.make("gymnasium/Hopper-v5", backend=physics.Mujoco)
+    init = jax.jit(jax.vmap(train.init))
+    jax.block_until_ready(jax.jit(lambda k: init(k))(keys))
+    evaluation = mx.make("gymnasium/Hopper-v5", backend=physics.Mujoco)
+    jax.block_until_ready(jax.jit(jax.vmap(evaluation.init))(keys))
+    del evaluation
+    gc.collect()
+    jax.block_until_ready(jax.jit(lambda k: init(k))(keys))
+
+
 def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
     loaded = native._loaded()
     timer = loaded.fixed[native.FIXED.index("mjcb_time")]
