@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mjnax.env import registry
-from mjnax.env.env import Box, Env, check_space
+from mjnax.env.env import Box, Discrete, Env, check_space
 
 CLASSIC = [name for name in registry.names() if name.startswith("mjnax/")]
 
@@ -32,10 +32,9 @@ def at_pose(env: ClassicEnv, qpos: list[float], qvel: list[float]) -> Env.State:
 
 def zero_action(env: ClassicEnv) -> jax.Array:
     """Action that applies zero control."""
-    size = box(env.spec.act).shape[0]
-    if box(env.spec.act).low == 0.0:
-        return jax.nn.one_hot(size // 2, size)
-    return jnp.zeros(size)
+    if isinstance(env.spec.act, Discrete):
+        return jnp.int32(env.spec.act.n // 2)
+    return jnp.zeros(box(env.spec.act).shape[0])
 
 
 @pytest.mark.parametrize("name", CLASSIC)
@@ -87,12 +86,12 @@ def test_reset_noise_follows_key(name):
         ("mjnax/DiscreteCartPole-v0", "mjnax/CartPole-v0"),
     ],
 )
-def test_one_hot_action_selects_evenly_spaced_control(discrete, continuous):
+def test_integer_action_selects_evenly_spaced_control(discrete, continuous):
     env_d, env_c = registry.make(discrete), registry.make(continuous)
     key = jax.random.key(0)
     step_d_fn, step_c_fn = jax.jit(env_d.step), jax.jit(env_c.step)
     for index, ctrl in enumerate((-1.0, 0.0, 1.0)):
-        rew_d = step_d_fn(key, jax.nn.one_hot(index, 3), env_d.init(key))[0].rew
+        rew_d = step_d_fn(key, jnp.int32(index), env_d.init(key))[0].rew
         rew_c = step_c_fn(key, jnp.array([ctrl]), env_c.init(key))[0].rew
         np.testing.assert_allclose(rew_d, rew_c, atol=1e-6)
 
@@ -126,3 +125,19 @@ def test_discrete_cartpole_observes_cart_velocity():
     assert int(slow.argmax()) != int(fast.argmax())
     moved = env.obs(at_pose(env, [0.5, 0.0], [-2.0, 0.0]))
     assert int(moved.argmax()) != int(slow.argmax())
+
+
+@pytest.mark.parametrize("name", ["mjnax/DiscretePendulum-v0", "mjnax/DiscreteCartPole-v0"])
+def test_discrete_actions_are_integers(name):
+    env = registry.make(name)
+    assert isinstance(env.spec.act, Discrete) and env.spec.act.n == 3
+    state = env.init(jax.random.key(0))
+    with pytest.raises(AssertionError):
+        env.step(jax.random.key(1), jnp.float32(1.0), state)
+    with pytest.raises(AssertionError):
+        env.step(jax.random.key(1), jax.nn.one_hot(1, 3), state)
+
+
+def test_discrete_space_needs_a_value():
+    with pytest.raises(ValueError, match="at least one"):
+        Discrete(0)
