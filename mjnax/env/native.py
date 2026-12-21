@@ -39,7 +39,6 @@ import jax.numpy as jnp
 import mjnax_engines
 import mujoco
 import numpy as np
-from jax._src import dispatch
 from jax.extend.core import Primitive
 from jax.interpreters import batching, mlir
 from mujoco import _functions as functions
@@ -261,19 +260,24 @@ class Context:
     Attributes:
         key: Fingerprint of the model and settings, as two signed 64-bit integers.
         target: FFI target of the library that steps the model.
+        owner: Weak reference to the object whose lifetime bounds the context's.
     """
 
-    def __init__(self, model: Any, contact_forces: bool, version: str | None) -> None:
+    def __init__(
+        self, model: Any, contact_forces: bool, version: str | None, owner: Any = None
+    ) -> None:
         """Fingerprint the model and acquire its native context.
 
         Args:
             model: The bindings' ``MjModel``, or the pinned engine's ``Engine``.
             contact_forces: Run ``mj_rnePostConstraint`` after each step.
             version: The engine's release, or ``None`` for the bindings.
+            owner: Object whose lifetime bounds the context's, or ``None``.
 
         Raises:
             RuntimeError: If the library is not loaded or the model cannot be copied.
         """
+        self.owner = None if owner is None else weakref.ref(owner)
         native = _loaded(version)
         if version is None:
             address = model._address
@@ -326,7 +330,7 @@ def context(owner: Any, model: Any, contact_forces: bool, version: str | None = 
     with _contexts_lock:
         found = _contexts.get(owner)
         if found is None:
-            found = _contexts[owner] = Context(model, contact_forces, version)
+            found = _contexts[owner] = Context(model, contact_forces, version, owner)
         return found
 
 
@@ -362,7 +366,31 @@ _live: weakref.WeakValueDictionary[tuple[int, int], Context] = weakref.WeakValue
 
 _p = Primitive("mjnax_mujoco")
 _p.multiple_results = True
-dispatch.simple_impl(_p)
+# Compiled calls outside ``jit``, by owner. JAX's own cache for them is global and keeps
+# every compiled call, and through its keepalive the context, after the owner is gone.
+_eager: weakref.WeakKeyDictionary[Any, dict[Any, Any]] = weakref.WeakKeyDictionary()
+_eager_lock = threading.Lock()
+
+
+@_p.def_impl
+def _impl(*args: Any, **params: Any) -> Any:
+    """Run the op outside ``jit``, compiled once per owner and parameters.
+
+    Raises:
+        RuntimeError: If the context or its owner is gone.
+    """
+    context = _live.get(params["key"])
+    owner = None if context is None or context.owner is None else context.owner()
+    if owner is None:
+        raise RuntimeError("mjnax: the context of this call is gone")
+    with _eager_lock:
+        calls = _eager.setdefault(owner, {})
+        name = tuple(sorted(params.items()))
+        if name not in calls:
+            calls[name] = jax.jit(functools.partial(_p.bind, **params))
+        call = calls[name]
+    with jax.disable_jit(False):
+        return call(*args)
 
 
 @_p.def_abstract_eval

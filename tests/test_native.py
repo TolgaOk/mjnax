@@ -289,6 +289,33 @@ def test_contexts_are_freed_with_their_owners_and_executables():
     assert lib.mjnax_context_count() == start
 
 
+def test_contexts_of_eager_calls_are_freed_with_their_owners():
+    lib = native._loaded().lib
+    start = lib.mjnax_context_count()
+    qpos, qvel = jnp.zeros(7).at[3].set(1.0), jnp.zeros(6)
+    for i in range(20):
+        xml = (
+            f'<mujoco model="eager{i}"><worldbody><body><freejoint/>'
+            f'<geom size=".{i + 1:03d}"/></body></worldbody></mujoco>'
+        )
+        sim = physics.Mujoco(structs.MjModel.from_xml_string(xml))
+        jax.block_until_ready(sim.step(sim.init(qpos, qvel), jnp.zeros(0), 2))
+    assert lib.mjnax_context_count() == start + 1
+    del sim
+    gc.collect()
+    assert lib.mjnax_context_count() == start
+
+
+def test_eager_calls_under_disable_jit_match_jitted_calls():
+    xml = '<mujoco><worldbody><body><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+    sim = physics.Mujoco(structs.MjModel.from_xml_string(xml))
+    qpos, qvel = jnp.zeros(7).at[3].set(1.0), jnp.ones(6)
+    with jax.disable_jit():
+        eager = sim.step(sim.init(qpos, qvel), jnp.zeros(0), 2)
+    jitted = jax.jit(lambda q, v: sim.step(sim.init(q, v), jnp.zeros(0), 2))(qpos, qvel)
+    np.testing.assert_array_equal(np.asarray(eager.qpos), np.asarray(jitted.qpos))
+
+
 def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
     loaded = native._loaded()
     timer = loaded.fixed[native.FIXED.index("mjcb_time")]
