@@ -149,10 +149,11 @@ def test_a_mujoco_error_in_an_engine_raises_and_the_next_call_works(version, tmp
     assert sim.engine is not None
     if version != "2.1.0":
         sim.engine.model.opt.integrator = 99
-    qpos, qvel = jnp.tile(jnp.asarray(installed.qpos0), (4, 1)), jnp.zeros((4, 60))
+    overlap = jnp.tile(jnp.array([0, 0, 0.05, 1, 0, 0, 0.0]), (4, 10))
+    qvel = jnp.zeros((4, 60))
 
     def run() -> physics.Data:
-        data = jax.vmap(sim.init)(qpos, qvel)
+        data = jax.vmap(sim.init)(overlap, qvel)
         return jax.vmap(lambda d: sim.step(d, jnp.zeros(0), 1))(data)
 
     with pytest.raises(Exception, match="MuJoCo error"):
