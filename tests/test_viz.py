@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
 import numpy as np
 import pytest
 from mujoco import _enums as enums
@@ -13,6 +16,11 @@ from mujoco.renderer import Renderer
 from mjnax.env import registry
 from mjnax.env.physics import spec_of
 from mjnax.viz import Component, Floor, Horizon, Lanes, Orbit, Theme, roles
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "linux" and not os.environ.get("DISPLAY") and not os.environ.get("MUJOCO_GL"),
+    reason="no display: set MUJOCO_GL to egl or osmesa",
+)
 
 THEME = Theme.bundled()
 
