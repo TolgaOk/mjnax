@@ -51,10 +51,18 @@ FIELD = re.compile(
 SHAPE = re.compile(r"\(([^()]*?)\s+x\s+([^()]*?)\)\s*$")
 FFI = "src/mjnax_ffi.cc"
 HOSTS = {
-    ("linux", "x86_64"): "manylinux_2_17_x86_64.manylinux2014_x86_64",
-    ("linux", "aarch64"): "manylinux_2_17_aarch64.manylinux2014_aarch64",
+    ("linux", "x86_64"): "manylinux_2_28_x86_64",
+    ("linux", "aarch64"): "manylinux_2_28_aarch64",
     ("darwin", "arm64"): "macosx_11_0_arm64",
     ("win32", "AMD64"): "win_amd64",
+}
+
+
+# Platform of the pinned distributions for a wheel platform: the ffi library needs jax, so
+# Linux wheels need glibc 2.28, while the releases themselves are built for 2.17.
+SOURCES = {
+    "manylinux_2_28_x86_64": "manylinux_2_17_x86_64.manylinux2014_x86_64",
+    "manylinux_2_28_aarch64": "manylinux_2_17_aarch64.manylinux2014_aarch64",
 }
 
 
@@ -88,7 +96,8 @@ def download(url: str, path: pathlib.Path, sha256: str) -> pathlib.Path:
 
 
 def distribution(config: dict, version: str, platform: str, cache: pathlib.Path) -> pathlib.Path:
-    """The official distribution of a release for a platform, downloaded and verified."""
+    """The official distribution of a release for a wheel platform, downloaded and verified."""
+    platform = SOURCES.get(platform, platform)
     sha256 = config["sha256"][version][platform]
     if version in config["archive"]:
         url = config["archive"][version]["url"][platform]
@@ -403,7 +412,7 @@ def main() -> None:
             args.cache,
         )
         for version, pins in config["sha256"].items()
-        if platform in pins
+        if SOURCES.get(platform, platform) in pins
     }
     if not releases:
         raise ValueError(f"No release is pinned for {platform}")
