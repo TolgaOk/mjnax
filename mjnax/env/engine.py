@@ -1,24 +1,24 @@
 """Pinned MuJoCo releases loaded in-process from the ``mjnax-engines`` package.
 
 A release's C library is loaded with ``ctypes`` beside the installed ``mujoco`` bindings and
-compiles the original MJCF file itself. Its ``mjModel`` and ``mjData`` fields are read through
-the struct layout generated from the release's headers, as numpy views. Requires the
-``engines`` extra.
+compiles the original MJCF file itself. Its ``mjModel`` fields are read through the struct
+layout generated from the release's headers, as numpy views. The release steps through
+mjnax's ffi library built for it (:mod:`mjnax.env.native`).
 """
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
 import os
 import re
-import threading
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from mjnax.env import native
 
 #: numpy dtypes of the C types whose fields are exposed.
 DTYPES = {"mjtNum": np.float64, "int": np.int32, "float": np.float32, "mjtByte": np.uint8}
@@ -30,12 +30,8 @@ def _shipped() -> Any:
     Raises:
         ImportError: If the ``engines`` extra is not installed.
     """
-    try:
-        import mjnax_engines
-    except ImportError as error:
-        raise ImportError(
-            "MuJoCo engines need the engines extra: install mjnax[engines]"
-        ) from error
+    import mjnax_engines
+
     return mjnax_engines
 
 
@@ -67,6 +63,7 @@ class Struct:
         """View of a fixed-size field."""
         size = field["itemsize"] * field["count"]
         buffer = (ctypes.c_char * size).from_address(self._address + field["offset"])
+        buffer._struct = self  # type: ignore[attr-defined]
         return np.frombuffer(buffer, DTYPES[field["type"]])
 
     def __getattr__(self, name: str) -> Any:
@@ -90,6 +87,7 @@ class Struct:
         if count == 0 or pointer is None:
             return np.zeros(shape, dtype)
         buffer = (ctypes.c_char * (count * field["itemsize"])).from_address(pointer)
+        buffer._struct = self  # type: ignore[attr-defined]
         return np.frombuffer(buffer, dtype).reshape(shape)
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -107,21 +105,13 @@ class Struct:
 class Engine:
     """A model of one pinned MuJoCo release, compiled from an MJCF file.
 
-    Calls are serialized by a lock, since the release's data is reused across calls.
-
     Attributes:
         version: MuJoCo release, such as ``"3.1.6"``.
         path: MJCF file the model was compiled from.
         model: The release's ``mjModel``.
-
-    Public methods:
-        data: Borrow the release's ``mjData``, reset to the model's defaults.
-        forward: Run ``mj_forward``.
-        step: Run ``mj_step`` a number of times.
-        rne_post_constraint: Run ``mj_rnePostConstraint``.
+        solver: Solver set by the backends that step this engine, or ``None``.
 
     Raises:
-        ImportError: If the ``engines`` extra is not installed.
         ValueError: If the release is not shipped for this platform, or the file does not
             compile.
     """
@@ -129,68 +119,36 @@ class Engine:
     def __init__(self, version: str, path: str | Path):
         shipped = _shipped()
         self.version, self.path = version, Path(path)
+        self.solver: int | None = None
         mode = getattr(os, "RTLD_LOCAL", 0) | getattr(os, "RTLD_DEEPBIND", 0)
         self._lib = lib = ctypes.CDLL(str(shipped.library(version)), mode=mode)
         self._layout = layout = shipped.layout(version)
         pointer = ctypes.c_void_p
         lib.mj_loadXML.restype = pointer
         lib.mj_loadXML.argtypes = [ctypes.c_char_p, pointer, ctypes.c_char_p, ctypes.c_int]
-        lib.mj_makeData.restype, lib.mj_makeData.argtypes = pointer, [pointer]
         lib.mj_deleteModel.restype, lib.mj_deleteModel.argtypes = None, [pointer]
-        lib.mj_deleteData.restype, lib.mj_deleteData.argtypes = None, [pointer]
-        for name in ("mj_resetData", "mj_forward", "mj_step", "mj_rnePostConstraint"):
-            getattr(lib, name).restype, getattr(lib, name).argtypes = None, [pointer, pointer]
         error = ctypes.create_string_buffer(1000)
-        self._model = lib.mj_loadXML(str(self.path).encode(), None, error, len(error))
+        with native.paused(version):
+            self._model = lib.mj_loadXML(str(self.path).encode(), None, error, len(error))
         if not self._model:
             raise ValueError(f"MuJoCo {version} cannot compile {path}: {error.value.decode()}")
-        self._data = lib.mj_makeData(self._model)
-        weakref.finalize(self, Engine._free, lib, self._model, self._data)
-        data_fields = layout["structs"]["mjData"]["fields"]
+        weakref.finalize(self, lib.mj_deleteModel, self._model)
         self.model = Struct(layout, "mjModel", self._model, self._model_size)
-        self._view = Struct(layout, "mjData", self._data, self._data_size)
-        self._data_fields = data_fields
-        self._lock = threading.Lock()
 
-    @staticmethod
-    def _free(lib: ctypes.CDLL, model: int, data: int) -> None:
-        """Free the release's model and data."""
-        lib.mj_deleteData(data)
-        lib.mj_deleteModel(model)
+    def __copy__(self) -> Engine:
+        """The engine itself: its model is set up once and owned by this object."""
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Engine:
+        """The engine itself: its model is set up once and owned by this object."""
+        return self
 
     def _model_size(self, expression: str) -> int:
         """Value of a shape expression over the model's size fields."""
         return self._evaluate(expression, lambda word: getattr(self.model, word))
-
-    def _data_size(self, expression: str) -> int:
-        """Value of a shape expression over the data's and the model's size fields."""
-        return self._evaluate(
-            expression,
-            lambda word: getattr(self._view if word in self._data_fields else self.model, word),
-        )
 
     @staticmethod
     def _evaluate(expression: str, value: Callable[[str], int]) -> int:
         """Value of a header shape expression such as ``nwrap*2``."""
         names = {word: int(value(word)) for word in re.findall(r"[A-Za-z_]\w*", expression)}
         return int(eval(expression, {"__builtins__": {}}, names))
-
-    @contextlib.contextmanager
-    def data(self) -> Iterator[Struct]:
-        """Borrow the release's ``mjData``, reset to the model's defaults, under the lock."""
-        with self._lock:
-            self._lib.mj_resetData(self._model, self._data)
-            yield self._view
-
-    def forward(self) -> None:
-        """Run ``mj_forward`` on the borrowed data."""
-        self._lib.mj_forward(self._model, self._data)
-
-    def step(self, nstep: int = 1) -> None:
-        """Run ``mj_step`` ``nstep`` times on the borrowed data."""
-        for _ in range(nstep):
-            self._lib.mj_step(self._model, self._data)
-
-    def rne_post_constraint(self) -> None:
-        """Run ``mj_rnePostConstraint`` on the borrowed data."""
-        self._lib.mj_rnePostConstraint(self._model, self._data)

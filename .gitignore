@@ -30,3 +30,7 @@ MUJOCO_LOG.TXT
 
 # Local design notes
 docs/wiki/Design.md
+
+# Native builds
+engines/mjnax_engines/mujoco-*/
+engines/mjnax_engines/libmjnax_ffi.*

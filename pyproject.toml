@@ -12,14 +12,12 @@ dependencies = [
     "chex==0.1.92",
     "h5py==3.16.0",
     "jax==0.12.1",
+    "mjnax-engines==0.2.0",
     "mujoco==4.1.0",
     "mujoco-mjx==4.1.0",
 ]
 
 [project.optional-dependencies]
-engines = [
-    "mjnax-engines==0.1.0",
-]
 warp = [
     "warp-lang==1.19.0",
 ]
@@ -68,7 +66,6 @@ line-ending = "auto"
 
 [dependency-groups]
 dev = [
-    "mjnax-engines==0.1.0",
     "pytest==9.0.1",
     "ruff==0.17.6",
     "ty==0.0.58",
@@ -87,7 +84,8 @@ scripts = [
 default-groups = ["dev", "reference"]
 
 [tool.uv.workspace]
-members = ["mjweb"]
+members = ["mjweb", "engines"]
 
 [tool.uv.sources]
 mjweb = { workspace = true }
+mjnax-engines = { workspace = true }

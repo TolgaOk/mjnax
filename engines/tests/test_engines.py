@@ -152,6 +152,13 @@ def test_versions_are_shipped():
         assert mjnax_engines.layout(version)["version"] == version
 
 
+def test_ffi_libraries_are_shipped():
+    """mjnax's ffi library ships for the installed bindings and beside every release."""
+    assert mjnax_engines.ffi_library().is_file()
+    for version in mjnax_engines.versions():
+        assert mjnax_engines.ffi_library(version).parent == mjnax_engines.library(version).parent
+
+
 def test_unknown_version_raises():
     """A release that is not shipped is rejected with the available ones."""
     with pytest.raises(ValueError, match=f"available: {', '.join(SHIPPED)}"):

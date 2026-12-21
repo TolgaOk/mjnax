@@ -3,7 +3,7 @@
 The ``gym_mujoco_v2`` files of D4RL hold one million or more transitions each,
 collected on gym 0.23.1's v2 environments with mujoco-py 2.1.2.14 and MuJoCo 2.1.0;
 each pairs with the matching ``gym/<Task>-v2`` environment on the MuJoCo 2.1.0 engine,
-``env_kwargs={"engine": "2.1.0"}``, which needs the ``engines`` extra on Linux x86_64 or
+``env_kwargs={"engine": "2.1.0"}``, which ``mjnax-engines`` ships for Linux x86_64 and
 Windows. On Linux x86_64 that environment reproduces mujoco-py's observations bit for
 bit; other platforms match to about 1e-15 per step. Files are downloaded once and
 pinned by SHA-256.

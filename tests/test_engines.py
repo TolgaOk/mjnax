@@ -1,4 +1,4 @@
-"""Tests of tasks stepped on pinned MuJoCo engines; skipped without the engines extra.
+"""Tests of tasks stepped on pinned MuJoCo engines.
 
 The fixtures replay recorded trajectories: Minari's own episodes for MuJoCo 3.1.6 and 3.2.3,
 and gym 0.23.1 on mujoco-py with MuJoCo 2.1.0 for the D4RL tasks. Observations are
@@ -6,24 +6,32 @@ compared bit for bit on Linux x86_64, the platform both were recorded on, and to
 floating-point rounding elsewhere.
 """
 
+import copy
+import ctypes
+import dataclasses
+import gc
 import json
 import platform
 import sys
+import threading
+import weakref
 from pathlib import Path
 from typing import cast
 
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import mjnax_engines
 import numpy as np
 import pytest
+from mujoco import _enums as enums
+from mujoco import _structs as structs
 
 import mjnax.data
 import mjnax.env
-from mjnax.env import physics
+from mjnax.env import native, physics
+from mjnax.env.engine import Engine
 from mjnax.env.env import Box
-
-mjnax_engines = pytest.importorskip("mjnax_engines")
 
 DATA = Path(__file__).parent / "data"
 SHIPPED = mjnax_engines.versions()
@@ -68,10 +76,14 @@ def test_engine_reproduces_minari_observations(case):
 
 @pytest.mark.parametrize("case", MUJOCO_PY, ids=[case["env"] for case in MUJOCO_PY])
 def test_engine_reproduces_mujoco_py(case):
-    """Observations match bit for bit; rewards match to rounding, as XLA fuses their arithmetic."""
+    """Observations match bit for bit and rewards to 1e-12, as XLA fuses their arithmetic, on
+    the recording platform; elsewhere both match to floating-point rounding."""
     observations, rewards = _replay(case)
     _assert_reproduced(observations, case["observations"])
-    np.testing.assert_allclose(rewards, case["rewards"], rtol=0, atol=1e-12)
+    if EXACT:
+        np.testing.assert_allclose(rewards, case["rewards"], rtol=0, atol=1e-12)
+    else:
+        _assert_reproduced(rewards, case["rewards"])
 
 
 @pytest.mark.parametrize("version", [v for v in SHIPPED if v.startswith("3.")])
@@ -122,6 +134,119 @@ def test_engine_selects_the_mujoco_backend():
     phys = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics
     assert isinstance(phys, physics.Mujoco)
     assert phys.engine is not None and phys.engine.version == "3.1.6"
+
+
+def test_engine_steps_only_through_the_ffi_library():
+    env = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6")
+    python = dataclasses.replace(cast(physics.Mujoco, env.physics), native=False)
+    data = env.physics.init(jnp.asarray(env.physics.mj_model.qpos0), jnp.zeros(6))
+    with pytest.raises(RuntimeError, match="steps only through mjnax's ffi library"):
+        python.init(data.qpos, data.qvel)
+
+
+@pytest.mark.parametrize("version", SHIPPED)
+def test_a_mujoco_error_in_an_engine_raises_and_the_next_call_works(version, tmp_path):
+    boxes = "".join(
+        f'<body pos="{i} 0 1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
+        for i in range(10)
+    )
+    xml = f'<mujoco><worldbody>{boxes}<geom type="plane" size="50 50 .1"/></worldbody></mujoco>'
+    path = tmp_path / "boxes.xml"
+    small = '<mujoco><size nstack="8000"/>' if version == "2.1.0" else "<mujoco>"
+    path.write_text(xml.replace("<mujoco>", small))
+    installed = structs.MjModel.from_xml_string(xml)
+    sim = physics.Mujoco(installed, engine=Engine(version, path))
+    assert sim.engine is not None
+    if version != "2.1.0":
+        sim.engine.model.opt.integrator = 99
+    overlap = jnp.tile(jnp.array([0, 0, 0.05, 1, 0, 0, 0.0]), (4, 10))
+    qvel = jnp.zeros((4, 60))
+
+    def run() -> physics.Data:
+        data = jax.vmap(sim.init)(overlap, qvel)
+        return jax.vmap(lambda d: sim.step(d, jnp.zeros(0), 1))(data)
+
+    with pytest.raises(Exception, match="MuJoCo error"):
+        jax.block_until_ready(jax.jit(run)())
+    name = "gym/Hopper-v2" if version == "2.1.0" else "gymnasium/Hopper-v5"
+    env = mjnax.env.make(name, engine=version)
+    state = jax.jit(jax.vmap(env.init))(jrd.split(jrd.key(0), 4))
+    assert np.isfinite(np.asarray(state.data.qpos)).all()
+
+
+@pytest.mark.parametrize("version", [v for v in SHIPPED if not v.startswith("4.")])
+def test_a_swapped_error_handler_stops_engine_batches(version):
+    name = "gym/Hopper-v2" if version == "2.1.0" else "gymnasium/Hopper-v5"
+    env = mjnax.env.make(name, engine=version)
+    init = jax.jit(jax.vmap(env.init))
+    jax.block_until_ready(init(jrd.split(jrd.key(0), 2)))
+    hook = ctypes.c_void_p.in_dll(native._loaded(version).mj, "mju_user_error")
+    ours = hook.value
+    hook.value = None
+    try:
+        with pytest.raises(Exception, match="handler was set"):
+            jax.block_until_ready(init(jrd.split(jrd.key(1), 2)))
+    finally:
+        hook.value = ours
+    jax.block_until_ready(init(jrd.split(jrd.key(2), 2)))
+
+
+def test_batches_wait_while_their_engine_is_paused():
+    env = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6")
+    init = jax.jit(jax.vmap(env.init))
+    keys = jrd.split(jrd.key(0), 2)
+    jax.block_until_ready(init(keys))
+    done = threading.Event()
+
+    def run() -> None:
+        jax.block_until_ready(init(keys))
+        done.set()
+
+    with native.paused("3.1.6"):
+        thread = threading.Thread(target=run)
+        thread.start()
+        assert not done.wait(0.5)
+    thread.join(timeout=60)
+    assert done.is_set()
+
+
+def test_engine_physics_deep_copies_and_steps_as_the_original():
+    phys = cast(physics.Mujoco, mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics)
+    twin = copy.deepcopy(phys)
+    assert twin.engine is phys.engine
+    qpos = jnp.tile(jnp.asarray(phys.mj_model.qpos0), (4, 1))
+    qvel = jnp.linspace(-1, 1, 24).reshape(4, 6)
+    ours, theirs = (jax.jit(jax.vmap(p.init))(qpos, qvel) for p in (phys, twin))
+    np.testing.assert_array_equal(np.asarray(ours.xpos), np.asarray(theirs.xpos))
+
+
+def test_engine_arrays_keep_their_engine_alive():
+    path = cast(physics.Mujoco, mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics)
+    engine = Engine("3.1.6", cast(Engine, path.engine).path)
+    qpos0, opt = engine.model.qpos0, engine.model.opt
+    expected = qpos0.copy()
+    ref = weakref.ref(engine)
+    del engine
+    gc.collect()
+    assert ref() is not None
+    del opt
+    gc.collect()
+    assert ref() is not None
+    np.testing.assert_array_equal(qpos0, expected)
+
+
+def test_a_shared_engine_refuses_a_second_solver():
+    hopper = cast(physics.Mujoco, mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics)
+    path = cast(Engine, hopper.engine).path
+    engine = Engine("3.1.6", path)
+    newton = structs.MjModel.from_xml_path(str(path))
+    newton.opt.solver = enums.mjtSolver.mjSOL_NEWTON
+    pgs = structs.MjModel.from_xml_path(str(path))
+    pgs.opt.solver = enums.mjtSolver.mjSOL_PGS
+    physics.Mujoco(newton, engine=engine)
+    physics.Mujoco(newton, engine=engine)
+    with pytest.raises(ValueError, match="solver"):
+        physics.Mujoco(pgs, engine=engine)
 
 
 def test_engine_rejects_mjx_backends():

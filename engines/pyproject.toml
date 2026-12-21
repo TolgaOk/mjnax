@@ -1,7 +1,7 @@
 [project]
 name = "mjnax-engines"
-version = "0.1.0"
-description = "Pinned MuJoCo C libraries with their struct layouts, loadable side by side in one process."
+version = "0.2.0"
+description = "Pinned MuJoCo C libraries and mjnax's batched, threaded XLA FFI steps on each, loadable side by side in one process."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT AND Apache-2.0"
@@ -11,6 +11,17 @@ authors = [
 
 [project.urls]
 Repository = "https://github.com/TolgaOk/mjnax"
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.mjnax-engines.ffi]
+mujoco = "4.1.0"
+jax = "0.12.1"
 
 [tool.mjnax-engines]
 source = "https://pypi.org/pypi/mujoco/{version}/json"
