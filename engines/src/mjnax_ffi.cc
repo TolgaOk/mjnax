@@ -380,9 +380,9 @@ bool RunWorld(const Job& job, mjData* d, int64_t i) {
 #if MJNAX_HAS_LOG_HANDLER
   g_api->set_tls_log_handler(prev_handler);
 #endif
+  tls_jmp = prev_jmp;
   // An error leaves the stack and arena marked; a full reset clears them.
   if (!ok) g_api->reset_data(job.ctx->model, d);
-  tls_jmp = prev_jmp;
   return ok;
 }
 
