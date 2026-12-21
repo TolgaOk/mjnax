@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import dataclasses
+import gc
+import weakref
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from mujoco import _structs as structs
 
 import mjnax.env as mx
 from mjnax.env import physics
@@ -138,3 +141,15 @@ def test_fused_restarts_equal_restarts_after_the_step(name, autoreset):
     ]
     assert sum(int(jnp.sum(term | trun)) for _, _, term, trun, _ in results[0]) > 0
     assert_bits_equal(*results)
+
+
+def test_eager_python_path_calls_free_the_physics():
+    xml = '<mujoco><worldbody><body><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+    sim = physics.Mujoco(structs.MjModel.from_xml_string(xml), native=False)
+    qpos, qvel = jnp.zeros(7).at[3].set(1.0), jnp.zeros(6)
+    jax.block_until_ready(sim.step(sim.init(qpos, qvel), jnp.zeros(0), 2))
+    jax.block_until_ready(jax.vmap(sim.init)(jnp.tile(qpos, (3, 1)), jnp.tile(qvel, (3, 1))))
+    ref = weakref.ref(sim)
+    del sim
+    gc.collect()
+    assert ref() is None

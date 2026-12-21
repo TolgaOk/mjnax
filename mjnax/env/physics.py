@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
+import threading
 import weakref
 from collections.abc import Callable
 from pathlib import Path
@@ -746,7 +747,7 @@ class Mujoco:
         chex.assert_shape(qvel, (self.mj_model.nv,))
         if (native := self._native()) is not None:
             return self._native_call(native, native.INIT, 0, qpos, qvel)
-        return self._call(self._host_init, qpos, qvel)
+        return self._call("_host_init", 0, qpos, qvel)
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
@@ -754,8 +755,7 @@ class Mujoco:
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         if (native := self._native()) is not None:
             return self._native_call(native, native.STEP, nstep, *state, data.native, ctrl)
-        host_step = functools.partial(self._host_step, nstep=nstep)
-        return self._call(host_step, *state, data.native, ctrl)
+        return self._call("_host_step", nstep, *state, data.native, ctrl)
 
     def step_or_init(
         self,
@@ -779,8 +779,7 @@ class Mujoco:
         inputs = (flag, qpos, qvel, *state, data.native, ctrl)
         if (native := self._native()) is not None:
             return self._native_call(native, native.STEP_OR_INIT, nstep, *inputs)
-        host = functools.partial(self._host_step_or_init, nstep=nstep)
-        return self._call(host, *inputs)
+        return self._call("_host_step_or_init", nstep, *inputs)
 
     def replace(
         self,
@@ -850,14 +849,11 @@ class Mujoco:
         fields: dict[str, Any] = dict(zip(names, outs, strict=True))
         return Data(**fields)
 
-    def _call(self, host: Callable[..., None], *args: chex.Array) -> Data[jax.Array]:
-        """Run ``host`` per world on float ``args`` as one callback at JAX's default precision.
+    def _call(self, host: str, nstep: int, *args: chex.Array) -> Data[jax.Array]:
+        """Run the method ``host`` per world on float ``args`` as one callback.
 
-        Inputs and outputs cross the callback as ``uint32`` bits, so their precision
-        is fixed at trace time. Under ``vmap``, the callback receives every world of
-        the batch and runs ``host(scratch, out, i, *args_i)`` on each, writing its
-        fields into row ``i`` of the batch arrays ``out``. ``scratch`` is host data of
-        this callback only.
+        Calls are compiled once per backend, host and precision, and freed with the
+        backend: JAX's own cache of calls outside ``jit`` would keep the backend alive.
 
         Raises:
             RuntimeError: With an engine, which steps only through the ffi library.
@@ -867,33 +863,14 @@ class Mujoco:
                 f"MuJoCo engine {self.engine.version} steps only through mjnax's ffi library, "
                 f"with native=True on a CPU default backend: {_ffi.reason(self._version)}"
             )
-        dtype = jnp.result_type(float)
-        bits = [_device_to_bits(arg, dtype) for arg in args]
-        ranks = [b.ndim for b in bits]
-        shapes = self._shapes(dtype)
-
-        def batched(*bits: np.ndarray) -> Data[np.ndarray]:
-            """Decode a batch, run ``host`` on each world, and encode the outputs."""
-            batch = bits[0].shape[: bits[0].ndim - ranks[0]]
-            size = math.prod(batch)
-            values = [
-                _host_from_bits(b, dtype).reshape(size, *b.shape[len(batch) : -1]) for b in bits
-            ]
-            out = {
-                name: np.empty((size, *getattr(shapes, name).shape[:-1]), dtype)
-                for name in (*STATE, *DERIVED, "native")
-            }
-            scratch = structs.MjData(self.mj_model)
-            for i in range(size):
-                host(scratch, out, i, *(value[i] for value in values))
-            fields: dict[str, Any] = {
-                name: _host_to_bits(value, dtype).reshape(*batch, *getattr(shapes, name).shape)
-                for name, value in out.items()
-            }
-            return Data(**fields)
-
-        out = jax.pure_callback(batched, shapes, *bits, vmap_method="broadcast_all")
-        return jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
+        key = (host, nstep, jnp.result_type(float).name)
+        with _CALLS_LOCK:
+            calls = _CALLS.setdefault(self, {})
+            if key not in calls:
+                calls[key] = jax.jit(functools.partial(_callback, weakref.ref(self), host, nstep))
+            call = calls[key]
+        with jax.disable_jit(False):
+            return call(*args)
 
     def _shapes(self, dtype: np.dtype) -> Data[jax.ShapeDtypeStruct]:
         """Shapes of the bits of the data of one world at ``dtype``."""
@@ -981,6 +958,58 @@ class Mujoco:
     def attach(self, data: Data[jax.Array]) -> Data[jax.Array]:
         """Steppable data from carried data: the data itself."""
         return data
+
+
+# Compiled Python-path calls by backend, freed with it.
+_CALLS: weakref.WeakKeyDictionary[Mujoco, dict[Any, Any]] = weakref.WeakKeyDictionary()
+_CALLS_LOCK = threading.Lock()
+
+
+def _callback(owner: weakref.ref[Any], host: str, nstep: int, *args: chex.Array) -> Data[jax.Array]:
+    """Run the method ``host`` of ``owner`` per world as one callback at JAX's precision.
+
+    Inputs and outputs cross the callback as ``uint32`` bits, so their precision is fixed
+    at trace time. Under ``vmap``, the callback receives every world of the batch and runs
+    ``host(scratch, out, i, *args_i)`` on each, writing its fields into row ``i`` of the
+    batch arrays ``out``. ``scratch`` is host data of this callback only. The callback
+    holds ``owner`` weakly, so that compiled calls do not keep it alive.
+
+    Raises:
+        RuntimeError: If ``owner`` is gone.
+    """
+    self = owner()
+    if self is None:
+        raise RuntimeError("mjnax: the backend of this call is gone")
+    dtype = jnp.result_type(float)
+    bits = [_device_to_bits(arg, dtype) for arg in args]
+    ranks = [b.ndim for b in bits]
+    shapes = self._shapes(dtype)
+
+    def batched(*bits: np.ndarray) -> Data[np.ndarray]:
+        """Decode a batch, run ``host`` on each world, and encode the outputs."""
+        batch = bits[0].shape[: bits[0].ndim - ranks[0]]
+        size = math.prod(batch)
+        values = [_host_from_bits(b, dtype).reshape(size, *b.shape[len(batch) : -1]) for b in bits]
+        out = {
+            name: np.empty((size, *getattr(shapes, name).shape[:-1]), dtype)
+            for name in (*STATE, *DERIVED, "native")
+        }
+        backend = owner()
+        if backend is None:
+            raise RuntimeError("mjnax: the backend of this call is gone")
+        run = getattr(backend, host)
+        run = run if host == "_host_init" else functools.partial(run, nstep=nstep)
+        scratch = structs.MjData(backend.mj_model)
+        for i in range(size):
+            run(scratch, out, i, *(value[i] for value in values))
+        fields: dict[str, Any] = {
+            name: _host_to_bits(value, dtype).reshape(*batch, *getattr(shapes, name).shape)
+            for name, value in out.items()
+        }
+        return Data(**fields)
+
+    out = jax.pure_callback(batched, shapes, *bits, vmap_method="broadcast_all")
+    return jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
 
 
 def create(
