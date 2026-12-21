@@ -107,6 +107,7 @@ class Engine:
         version: MuJoCo release, such as ``"3.1.6"``.
         path: MJCF file the model was compiled from.
         model: The release's ``mjModel``.
+        solver: Solver set by the backends that step this engine, or ``None``.
 
     Raises:
         ValueError: If the release is not shipped for this platform, or the file does not
@@ -116,6 +117,7 @@ class Engine:
     def __init__(self, version: str, path: str | Path):
         shipped = _shipped()
         self.version, self.path = version, Path(path)
+        self.solver: int | None = None
         mode = getattr(os, "RTLD_LOCAL", 0) | getattr(os, "RTLD_DEEPBIND", 0)
         self._lib = lib = ctypes.CDLL(str(shipped.library(version)), mode=mode)
         self._layout = layout = shipped.layout(version)

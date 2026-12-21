@@ -22,6 +22,7 @@ import jax.random as jrd
 import mjnax_engines
 import numpy as np
 import pytest
+from mujoco import _enums as enums
 from mujoco import _structs as structs
 
 import mjnax.data
@@ -190,6 +191,20 @@ def test_engine_arrays_keep_their_engine_alive():
     gc.collect()
     assert ref() is not None
     np.testing.assert_array_equal(qpos0, expected)
+
+
+def test_a_shared_engine_refuses_a_second_solver():
+    hopper = cast(physics.Mujoco, mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6").physics)
+    path = cast(Engine, hopper.engine).path
+    engine = Engine("3.1.6", path)
+    newton = structs.MjModel.from_xml_path(str(path))
+    newton.opt.solver = enums.mjtSolver.mjSOL_NEWTON
+    pgs = structs.MjModel.from_xml_path(str(path))
+    pgs.opt.solver = enums.mjtSolver.mjSOL_PGS
+    physics.Mujoco(newton, engine=engine)
+    physics.Mujoco(newton, engine=engine)
+    with pytest.raises(ValueError, match="solver"):
+        physics.Mujoco(pgs, engine=engine)
 
 
 def test_engine_rejects_mjx_backends():

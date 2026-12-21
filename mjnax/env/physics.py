@@ -702,7 +702,8 @@ class Mujoco:
         attach: Restore them for a step.
 
     Raises:
-        ValueError: If the engine compiles a constant that tasks read differently.
+        ValueError: If the engine compiles a constant that tasks read differently, or
+            already steps with another solver.
     """
 
     solvers: ClassVar[frozenset[enums.mjtSolver]] = frozenset(enums.mjtSolver.__members__.values())
@@ -715,7 +716,14 @@ class Mujoco:
         """Copy the solver to the engine and check the constants it compiles."""
         if self.engine is None:
             return
-        self.engine.model.opt.solver = int(self.mj_model.opt.solver)
+        solver = int(self.mj_model.opt.solver)
+        if self.engine.solver not in (None, solver):
+            raise ValueError(
+                f"this MuJoCo {self.engine.version} engine already steps with solver "
+                f"{self.engine.solver}; give a model with solver {solver} its own engine"
+            )
+        self.engine.solver = solver
+        self.engine.model.opt.solver = solver
         differ = [
             name
             for name in ENGINE_CONSTANTS
