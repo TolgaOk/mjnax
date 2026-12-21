@@ -271,7 +271,7 @@ def test_env_where_selects_reset_state():
     env = make_env()
     keys = jax.random.split(jax.random.key(0), 2)
     reset_state = jax.vmap(env.init)(keys)
-    _, state, *_ = jax.vmap(env.step)(keys, reset_state, jnp.ones((2, 1)))
+    _, state = jax.vmap(env.step)(keys, jnp.ones((2, 1)), reset_state)
     merged = jax.vmap(env.where)(jnp.array([True, False]), reset_state, state)
     np.testing.assert_allclose(
         env.obs(jax.tree.map(lambda x: x[0], merged)),
@@ -335,19 +335,20 @@ def test_env_step_returns_transition_matching_spec(backend):
     env = make_env(backend)
     key = jax.random.key(0)
     obs, state = env.reset(key, env.init(key))
-    nobs, state, rew, term, trun = jax.jit(env.step)(key, state, jnp.ones(1))
+    out, state = jax.jit(env.step)(key, jnp.ones(1), state)
+    assert isinstance(out, Env.Step)
     check_space(obs, env.spec.obs)
-    check_space(nobs, env.spec.obs)
-    assert rew.shape == () and term.dtype == jnp.bool_
-    assert not bool(trun)
-    np.testing.assert_allclose(env.obs(state), nobs)
+    check_space(out.nobs, env.spec.obs)
+    assert out.rew.shape == () and out.term.dtype == jnp.bool_
+    assert not bool(out.trun)
+    np.testing.assert_allclose(env.obs(state), out.nobs)
 
 
 def test_env_step_rejects_wrong_action_shape():
     env = make_env()
     state = env.init(jax.random.key(0))
     with pytest.raises(AssertionError):
-        env.step(jax.random.key(1), state, jnp.ones(2))
+        env.step(jax.random.key(1), jnp.ones(2), state)
 
 
 def test_env_reset_depends_on_key():
@@ -364,9 +365,9 @@ def test_env_vectorizes_over_worlds(backend):
     env = make_env(backend)
     keys = jax.random.split(jax.random.key(0), 4)
     state = jax.vmap(env.init)(keys)
-    obs, state, rew, _, _ = jax.jit(jax.vmap(env.step))(keys, state, jnp.zeros((4, 1)))
-    assert obs.shape == (4, 2)
-    assert rew.shape == (4,)
+    out, state = jax.jit(jax.vmap(env.step))(keys, jnp.zeros((4, 1)), state)
+    assert out.nobs.shape == (4, 2)
+    assert out.rew.shape == (4,)
 
 
 def test_env_accepts_pytree_spaces():
@@ -380,11 +381,11 @@ def test_env_accepts_pytree_spaces():
     )
     env = Env(spec=spec, physics=physics.Mjx(mj_model), task=NamedTask())
     key = jax.random.key(0)
-    obs, *_ = jax.jit(env.step)(key, env.init(key), {"torque": jnp.ones(1)})
-    check_space(obs, spec.obs)
+    out, _ = jax.jit(env.step)(key, {"torque": jnp.ones(1)}, env.init(key))
+    check_space(out.nobs, spec.obs)
     unnamed: Any = jnp.ones(1)
     with pytest.raises(AssertionError):
-        env.step(key, env.init(key), unnamed)
+        env.step(key, unnamed, env.init(key))
 
 
 def test_box_rejects_bounds_that_do_not_broadcast():
@@ -458,7 +459,7 @@ def test_field_replaced_alone_stays_a_leaf():
 def test_donated_steps_match_undonated_steps(backend):
     env = make_env(backend)
     keys = jax.random.split(jax.random.key(0), 3)
-    step = jax.vmap(lambda k, s: env.step(k, s, jnp.ones(1))[1])
+    step = jax.vmap(lambda k, s: env.step(k, jnp.ones(1), s)[1])
     plain, donated = jax.jit(step), jax.jit(step, donate_argnums=1)
     a = b = jax.vmap(env.init)(keys)
     b = jax.tree.map(jnp.copy, b)

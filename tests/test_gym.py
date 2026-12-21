@@ -184,7 +184,7 @@ def test_task_runs_on_backends(name, backend):
     keys = jax.random.split(jax.random.key(0), 4)
     state = jax.vmap(env.init)(keys)
     act = jnp.zeros((4, *cast(Box, env.spec.act).shape))
-    obs, *_ = jax.jit(jax.vmap(env.step))(keys, state, act)
+    obs = jax.jit(jax.vmap(env.step))(keys, act, state)[0].nobs
     assert obs.shape == (4, *cast(Box, env.spec.obs).shape)
     assert np.isfinite(np.asarray(obs)).all()
 
@@ -201,7 +201,9 @@ def test_mujoco_only_tasks_run_on_mujoco():
         env = _make(name)
         assert isinstance(env.physics, physics.Mujoco)
         key = jax.random.key(0)
-        obs, *_ = jax.jit(env.step)(key, env.init(key), jnp.zeros(cast(Box, env.spec.act).shape))
+        obs = jax.jit(env.step)(key, jnp.zeros(cast(Box, env.spec.act).shape), env.init(key))[
+            0
+        ].nobs
         assert np.isfinite(np.asarray(obs)).all()
 
 
