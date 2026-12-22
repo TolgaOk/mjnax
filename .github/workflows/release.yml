@@ -7,11 +7,30 @@ on:
       - "mjweb-v*"
 
 jobs:
-  tests:
-    uses: ./.github/workflows/tests.yml
+  tested:
+    name: tests passed on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the tests of the tagged commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push"
+          while true; do
+            states=$(gh api "$runs" --jq '[.workflow_runs[] | .status + ":" + (.conclusion // "")] | join(" ")')
+            echo "tests on main: ${states:-none}"
+            case " $states " in
+              *" completed:success "*) exit 0 ;;
+              *queued*|*in_progress*|*waiting*|*pending*) sleep 60 ;;
+              *) echo "::error::$GITHUB_SHA has no passing tests run on main"; exit 1 ;;
+            esac
+          done
 
   build:
-    needs: tests
+    needs: tested
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
