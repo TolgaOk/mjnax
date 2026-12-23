@@ -507,9 +507,9 @@ def _refuse(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any
     raise RuntimeError(
         f"mjnax's Mujoco backend runs on the CPU only, but this computation is compiled "
         f"for {platforms}. Trace and call it inside "
-        "`with jax.default_device(jax.devices('cpu')[0]):`; a computation runs on the "
-        "device of its committed inputs, else on the default device, so arrays created on "
-        "the CPU without jax.device_put do not place it there"
+        "`with jax.default_device(jax.devices('cpu')[0]):`, or commit every input to the "
+        "CPU with jax.device_put; a computation runs on the device of the committed inputs "
+        "it uses, else on the default device"
     )
 
 

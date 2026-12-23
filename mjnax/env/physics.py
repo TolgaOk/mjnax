@@ -644,8 +644,9 @@ class Mujoco:
     world restarted on a reused data; results are those of stepping the worlds one at
     a time. It runs only in computations compiled for the CPU; there is no fallback path.
     On a machine whose default device is a GPU, trace and call it inside
-    ``with jax.default_device(jax.devices("cpu")[0]):``, since a computation runs on the
-    device of its committed inputs, else on the default device.
+    ``with jax.default_device(jax.devices("cpu")[0]):``, or commit every input to the CPU
+    with ``jax.device_put``: a computation runs on the device of the committed inputs it
+    uses, else on the default device.
 
     With an ``engine``, the steps run on that pinned MuJoCo release, compiled from the
     original MJCF file, through the ffi library built for it, and the solver of
