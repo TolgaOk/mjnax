@@ -1,4 +1,4 @@
-"""The native C MuJoCo path steps exactly as the Python path, safely across threads."""
+"""The ffi library steps exactly as each world alone on the host, safely across threads."""
 
 from __future__ import annotations
 
@@ -10,12 +10,14 @@ import pickle
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from host import host
 from mujoco import _callbacks as callbacks
 from mujoco import _structs as structs
 
@@ -30,11 +32,11 @@ ENGINES = {"gym/Ant-v2"}
 
 
 def pair(name: str, autoreset: Any = "sync") -> tuple[Any, Any]:
-    """The native env and the same env on the Python path, with episodes of three steps."""
+    """The env and the same env on the host reference, with episodes of three steps."""
     env = mx.make(name, autoreset=autoreset, backend=physics.Mujoco)
     env = dataclasses.replace(env, spec=dataclasses.replace(env.spec, max_eps_len=3))
     assert isinstance(env.physics, physics.Mujoco)
-    python = dataclasses.replace(env, physics=dataclasses.replace(env.physics, native=False))
+    python = dataclasses.replace(env, physics=host(env.physics))
     return env, python
 
 
@@ -62,20 +64,20 @@ def assert_bits_equal(a: Any, b: Any) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(set(mx.registry.names()) - ENGINES))
-def test_native_steps_every_env_as_the_python_path(name):
+def test_native_steps_every_env_as_the_host_reference(name):
     env, python = pair(name)
-    assert env.physics._native() is not None and python.physics._native() is None
+    assert env.physics._native() is not None
     assert_bits_equal(rollout(env), rollout(python))
 
 
 @pytest.mark.parametrize("name", ["gymnasium/Hopper-v5", "gymnasium/Humanoid-v5"])
-def test_native_steps_as_the_python_path_in_double_precision(name):
+def test_native_steps_as_the_host_reference_in_double_precision(name):
     with jax.enable_x64(True):
         env, python = pair(name)
         assert_bits_equal(rollout(env), rollout(python))
 
 
-def test_restart_modes_match_the_python_path():
+def test_restart_modes_match_the_host_reference():
     for autoreset, restart in [("nosync", "fresh"), ("sync", "cached"), ("off", "fresh")]:
         env, python = pair("playground/FingerTurnEasy", autoreset)
         env, python = (dataclasses.replace(e, restart=restart) for e in (env, python))
@@ -154,6 +156,7 @@ def test_a_mujoco_error_in_a_world_raises_and_the_next_call_works():
 
 ERRORS_SCRIPT = """
 import dataclasses, jax, jax.numpy as jnp, numpy as np
+from host import host
 from mujoco import _structs as structs
 from mjnax.env import physics
 boxes = "".join(
@@ -172,14 +175,14 @@ for _ in range(6):
 qpos = np.asarray(model.qpos0).copy()
 qpos[2::7] = 0.09
 native = init(jnp.asarray(qpos), qvel)
-python = jax.jit(dataclasses.replace(small, native=False).init)(jnp.asarray(qpos), qvel)
+python = jax.jit(host(small).init)(jnp.asarray(qpos), qvel)
 same = all(np.array_equal(a, b) for a, b in zip(jax.tree.leaves(native), jax.tree.leaves(python)))
 print(same)
 """
 
 
 def test_worlds_after_mujoco_errors_on_the_same_data_step_exactly():
-    env = {**os.environ, "MJNAX_NTHREAD": "1"}
+    env = {**os.environ, "MJNAX_NTHREAD": "1", "PYTHONPATH": str(Path(__file__).parent)}
     done = subprocess.run(
         [sys.executable, "-c", ERRORS_SCRIPT],
         env=env,
@@ -397,7 +400,7 @@ def test_a_world_after_one_that_fell_asleep_steps_exactly():
 
     sim = physics.Mujoco(model)
     native = run(sim)
-    python = run(dataclasses.replace(sim, native=False))
+    python = run(host(sim))
     assert_bits_equal(native, python)
 
 
@@ -408,11 +411,11 @@ DAMPED = (
 
 
 @pytest.mark.parametrize("x64", [False, True])
-def test_subnormal_numbers_step_as_the_python_path(x64):
+def test_subnormal_numbers_step_as_the_host_reference(x64):
     with jax.enable_x64(x64):
         model = structs.MjModel.from_xml_string(DAMPED)
         sim = physics.Mujoco(model)
-        python = dataclasses.replace(sim, native=False)
+        python = host(sim)
         dtype = jnp.result_type(float)
         tiny = np.finfo(dtype).smallest_normal
         qvel = jnp.asarray(np.geomspace(64 * tiny, tiny / 64, 256), dtype)[:, None]
