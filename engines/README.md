@@ -13,13 +13,14 @@ own headers.
 | MuJoCo | Platforms |
 |---|---|
 | 2.1.0 | Linux x86_64, Windows x86_64 |
+| 2.3.7 | Linux x86_64, Linux aarch64, macOS arm64, Windows x86_64 |
 | 3.1.6 | Linux x86_64, Linux aarch64, macOS arm64, Windows x86_64 |
 | 3.2.3 | Linux x86_64, Linux aarch64, macOS arm64, Windows x86_64 |
 
 ```python
 import mjnax_engines
 
-mjnax_engines.versions()  # ("3.1.6", "3.2.3")
+mjnax_engines.versions()  # ("2.3.7", "3.1.6", "3.2.3")
 mjnax_engines.library("3.1.6")  # path of the C library, to load with ctypes
 mjnax_engines.layout("3.1.6")  # struct layout as a dict
 ```
