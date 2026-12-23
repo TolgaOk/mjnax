@@ -383,6 +383,31 @@ def test_a_bad_thread_count_names_the_variable(value: str, monkeypatch: Any):
         native._default_threads()
 
 
+@pytest.mark.parametrize(
+    ("files", "cpus", "expected"),
+    [
+        ({"cpu.max": "1020000 100000\n"}, 64, 10),
+        ({"cpu.max": "1020000 100000\n"}, 4, 4),
+        ({"cpu.max": "50000 100000\n"}, 64, 1),
+        ({"cpu.max": "max 100000\n"}, 64, 64),
+        ({"cpu.max": "garbage\n"}, 64, 64),
+        ({"cpu/cpu.cfs_quota_us": "250000\n", "cpu/cpu.cfs_period_us": "100000\n"}, 64, 2),
+        ({"cpu/cpu.cfs_quota_us": "-1\n", "cpu/cpu.cfs_period_us": "100000\n"}, 64, 64),
+        ({}, 64, 64),
+    ],
+)
+def test_the_default_thread_count_stays_within_the_cpu_quota(
+    files: dict[str, str], cpus: int, expected: int, tmp_path: Path, monkeypatch: Any
+):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    monkeypatch.setattr(native, "_CGROUP", tmp_path, raising=False)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: cpus)
+    monkeypatch.delenv("MJNAX_NTHREAD", raising=False)
+    assert native._default_threads() == expected
+
+
 def test_dropping_an_env_with_an_equal_model_keeps_the_other_compiling():
     keys = jax.random.split(jax.random.key(0), 4)
     train = mx.make("gymnasium/Hopper-v5", backend=physics.Mujoco)

@@ -209,8 +209,37 @@ class _Native:
         )
 
 
+# Root of the cgroup hierarchy; in a container, the container's own cgroup.
+_CGROUP = pathlib.Path("/sys/fs/cgroup")
+
+
+def _quota_cpus() -> int | None:
+    """Whole CPUs of the cgroup's CPU quota, at least one, or ``None`` without a quota.
+
+    Reads cgroup v2's ``cpu.max``, else cgroup v1's ``cpu.cfs_quota_us`` and
+    ``cpu.cfs_period_us``. Containers often see every host CPU but may use only this many.
+    """
+    try:
+        quota, period = (_CGROUP / "cpu.max").read_text().split()
+    except (OSError, ValueError):
+        try:
+            quota = (_CGROUP / "cpu" / "cpu.cfs_quota_us").read_text()
+            period = (_CGROUP / "cpu" / "cpu.cfs_period_us").read_text()
+        except OSError:
+            return None
+    try:
+        quota_us, period_us = int(quota), int(period)
+    except ValueError:
+        return None
+    if quota_us <= 0 or period_us <= 0:
+        return None
+    return max(1, quota_us // period_us)
+
+
 def _default_threads() -> int:
-    """``MJNAX_NTHREAD``, else the CPUs this process may use.
+    """``MJNAX_NTHREAD``, else the CPUs this process may run on, within its CPU quota.
+
+    More threads than the quota allows get throttled and slow every batch down.
 
     Raises:
         ValueError: If ``MJNAX_NTHREAD`` is not a positive integer.
@@ -220,8 +249,9 @@ def _default_threads() -> int:
         if not value.isdigit() or int(value) < 1:
             raise ValueError(f"MJNAX_NTHREAD must be a positive integer, got {value!r}")
         return int(value)
-    count = getattr(os, "process_cpu_count", os.cpu_count)()
-    return count or 1
+    count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    quota = _quota_cpus()
+    return count if quota is None else min(count, quota)
 
 
 _natives: dict[str | None, _Native | str] = {}
