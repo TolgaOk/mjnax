@@ -66,6 +66,11 @@ jobs:
           uv run --no-project --isolated --python 3.13 --with "$(ls dist/*.whl)"
           --with "$PYTEST" --with numpy==2.5.5 --with "$MUJOCO"
           pytest engines/tests -q -p no:cacheprovider
+      - name: Test against the mujoco 2.3.7 bindings
+        run: >
+          uv run --no-project --isolated --python 3.11 --with "$(ls dist/*.whl)"
+          --with "$PYTEST" --with numpy==1.26.4 --with mujoco==2.3.7
+          pytest engines/tests -q -p no:cacheprovider
       - name: Test against the mujoco 3.1.6 bindings
         run: >
           uv run --no-project --isolated --python 3.12 --with "$(ls dist/*.whl)"

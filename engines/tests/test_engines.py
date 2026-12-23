@@ -19,9 +19,9 @@ import pytest
 
 LEGACY = {("linux", "x86_64"), ("win32", "AMD64")}
 SHIPPED = (
-    ("2.1.0", "3.1.6", "3.2.3")
+    ("2.1.0", "2.3.7", "3.1.6", "3.2.3")
     if (sys.platform, platform.machine()) in LEGACY
-    else ("3.1.6", "3.2.3")
+    else ("2.3.7", "3.1.6", "3.2.3")
 )
 XML = """
 <mujoco>
@@ -33,10 +33,10 @@ XML = """
       <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.05"/>
       <site name="tip" pos="0.3 0 0"/>
       <body name="arm" pos="0.3 0 0">
-        <joint name="hinge" type="hinge" axis="0 1 0" range="-1 1"/>
+        <joint name="hinge" type="hinge" axis="0 1 0" limited="true" range="-1 1"/>
         <geom type="cylinder" fromto="0 0 0 0 0 -0.4" size="0.04"/>
         <body name="hand" pos="0 0 -0.4">
-          <joint name="slide" type="slide" axis="1 0 0" range="-0.1 0.1"/>
+          <joint name="slide" type="slide" axis="1 0 0" limited="true" range="-0.1 0.1"/>
           <geom type="box" size="0.05 0.05 0.05"/>
         </body>
       </body>
@@ -46,7 +46,7 @@ XML = """
     <fixed name="couple"><joint joint="hinge" coef="1"/><joint joint="slide" coef="-1"/></fixed>
   </tendon>
   <actuator>
-    <motor joint="hinge" gear="10" ctrlrange="-1 1"/>
+    <motor joint="hinge" gear="10" ctrllimited="true" ctrlrange="-1 1"/>
     <position joint="slide" kp="50"/>
   </actuator>
   <sensor>
@@ -219,7 +219,7 @@ def _bindings(version: str):
 @pytest.mark.skipif(
     sys.version_info >= (3, 13), reason="the pinned releases have no bindings for 3.13+"
 )
-@pytest.mark.parametrize("version", ["3.1.6", "3.2.3"])
+@pytest.mark.parametrize("version", ["2.3.7", "3.1.6", "3.2.3"])
 def test_layout_matches_bindings(version, model_path):
     """Every numeric field read through the layout equals the official bindings, bit for bit.
 
