@@ -25,7 +25,6 @@ jax = "0.12.1"
 
 [tool.mjnax-engines]
 source = "https://pypi.org/pypi/mujoco/{version}/json"
-wheel = "mujoco-{version}-cp312-cp312-{platform}.whl"
 
 [tool.mjnax-engines.archive."2.1.0"]
 library = ["mujoco210/bin/libmujoco210nogl.so", "mujoco210/bin/mujoco210nogl.dll"]
