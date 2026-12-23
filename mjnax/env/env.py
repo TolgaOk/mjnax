@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import chex
@@ -177,8 +178,9 @@ class Env[Data, Obs, Act]:
     returns its first observation with zero reward and both flags false. A fresh restart
     under ``vmap`` runs:
 
-    - with ``"sync"``, only on steps where some world needs one; on GPU, deciding that
-      waits for the device on every step, which suits ``jax.lax.scan``.
+    - with ``"sync"``, only for the worlds that need one, also under nested ``vmap``; on
+      GPU, deciding that waits for the device on every step, which suits
+      ``jax.lax.scan``.
     - with ``"nosync"``, on every step for every world, keeping it where needed, without
       waiting for the device, which suits Python loops. Results equal ``"sync"``.
 
@@ -411,8 +413,8 @@ class Env[Data, Obs, Act]:
         """Replace ``data`` by a fresh reset if ``done``.
 
         Equal to ``physics.where(done, task.reset(key, physics), data)``. Under ``vmap``,
-        the batching rule computes the reset only when some world of the batch is done,
-        and keeps the backend's shared buffers unbatched.
+        at any depth, the reset runs only for the done worlds, by :func:`_lane_select`,
+        and the backend's shared buffers stay unbatched.
         """
         physics, task = self.physics, self.task
 
@@ -444,24 +446,79 @@ class Env[Data, Obs, Act]:
                 shared[:] = [not b and o is x for o, x, b in zip(out, world, flags, strict=True)]
                 return [o for o, s in zip(out, shared, strict=True) if not s]
 
-            batched_merge = jax.vmap(merge_mapped, axis_size=axis_size)
-            jax.eval_shape(batched_merge, key, done, mapped)
+            jax.eval_shape(jax.vmap(merge_mapped, axis_size=axis_size), key, done, mapped)
             out_flags = [not s for s in shared]
 
-            def fresh() -> list[Any]:
-                values = iter(batched_merge(key, done, mapped))
-                return [x if s else next(values) for x, s in zip(leaves, shared, strict=True)]
+            def reset_world(world: tuple[jax.Array, list[Any]]) -> list[Any]:
+                return merge_mapped(world[0], jnp.bool_(True), world[1])
 
-            def keep() -> list[Any]:
-                return [
-                    jnp.broadcast_to(x, (axis_size, *x.shape)) if o and not b else x
-                    for x, b, o in zip(leaves, flags, out_flags, strict=True)
-                ]
+            def keep_world(world: tuple[jax.Array, list[Any]]) -> list[Any]:
+                values = iter(world[1])
+                full = [next(values) if b else x for x, b in zip(leaves, flags, strict=True)]
+                return [x for x, s in zip(full, shared, strict=True) if not s]
 
-            out = jax.lax.cond(done.any(), fresh, keep)
+            values = iter(_lane_select(done, reset_world, keep_world, (key, mapped)))
+            out = [x if s else next(values) for x, s in zip(leaves, shared, strict=True)]
             return treedef.unflatten(out), treedef.unflatten(out_flags)
 
         return reset_done(key, done, data)
+
+
+def _lane_select[T, U](
+    mask: jax.Array, true_fn: Callable[[T], U], false_fn: Callable[[T], U], operand: T
+) -> U:
+    """Per lane: ``true_fn`` of its operand where ``mask`` is set, else ``false_fn``.
+
+    ``mask`` and the leaves of ``operand`` hold the lanes on axis 0. ``false_fn`` runs
+    on every lane, ``true_fn`` only on set lanes, gathered an eighth of the lanes at a
+    time, or on all lanes at once when those chunks would cover them. Under ``vmap``, the
+    mapped axis joins the lanes, so this holds at any depth. The functions must not
+    close over batched values.
+    """
+
+    @custom_batching.custom_vmap
+    def select(mask: jax.Array, operand: T) -> U:
+        lanes = mask.shape[0]
+        size = -(-lanes // 8)
+        kept = jax.vmap(false_fn)(operand)
+
+        def chunk(carry: tuple[U, jax.Array]) -> tuple[U, jax.Array]:
+            out, left = carry
+            index = jnp.nonzero(left, size=size, fill_value=lanes)[0]
+            picked = jax.tree.map(lambda x: x[jnp.minimum(index, lanes - 1)], operand)
+            new = jax.vmap(true_fn)(picked)
+            out = jax.tree.map(lambda o, n: o.at[index].set(n, mode="drop"), out, new)
+            return out, left.at[index].set(False, mode="drop")
+
+        def chunks() -> U:
+            return jax.lax.while_loop(lambda c: c[1].any(), chunk, (kept, mask))[0]
+
+        def batch() -> U:
+            new = jax.vmap(true_fn)(operand)
+            return jax.tree.map(
+                lambda n, o: jnp.where(mask.reshape(-1, *[1] * (n.ndim - 1)), n, o), new, kept
+            )
+
+        rounds = (mask.sum() + size - 1) // size
+        return jax.lax.cond(rounds * size >= lanes, batch, chunks)
+
+    @select.def_vmap
+    def join(axis_size: int, in_batched: list[Any], mask: jax.Array, operand: T) -> Any:
+        def lift(x: jax.Array, batched: bool) -> jax.Array:
+            return x if batched else jnp.broadcast_to(x, (axis_size, *x.shape))
+
+        mask_batched, operand_batched = in_batched
+        mask = lift(mask, mask_batched)
+        operand = jax.tree.map(lift, operand, operand_batched)
+        lanes = mask.shape[1]
+        flat = select(
+            mask.reshape(axis_size * lanes),
+            jax.tree.map(lambda x: x.reshape(axis_size * lanes, *x.shape[2:]), operand),
+        )
+        out = jax.tree.map(lambda x: x.reshape(axis_size, lanes, *x.shape[1:]), flat)
+        return out, jax.tree.map(lambda _: True, out)
+
+    return select(mask, operand)
 
 
 class _NotFused(Exception):
