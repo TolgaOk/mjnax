@@ -201,7 +201,7 @@ def test_lowering_off_the_cpu_names_the_fix(platform):
     sim = physics.Mujoco(structs.MjModel.from_xml_string(FREE))
     traced = jax.jit(sim.init).trace(jnp.zeros(7).at[3].set(1.0), jnp.zeros(6))
     assert "mjnax" in traced.lower(lowering_platforms=("cpu",)).as_text()
-    with pytest.raises(RuntimeError, match=f"compiled for {platform}.*jax.device_put"):
+    with pytest.raises(RuntimeError, match=f"compiled for {platform}.*with jax.default_device"):
         traced.lower(lowering_platforms=(platform,))
 
 
