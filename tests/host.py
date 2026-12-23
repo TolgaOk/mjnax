@@ -58,12 +58,12 @@ class HostMujoco(Mujoco):
 
     def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[jax.Array]:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
-        return self._call(self._world_init, 0, qpos, qvel)
+        return self._on_host(self._world_init, 0, qpos, qvel)
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
-        return self._call(self._world_step, nstep, *state, data.native, ctrl)
+        return self._on_host(self._world_step, nstep, *state, data.native, ctrl)
 
     def step_or_init(
         self,
@@ -77,7 +77,7 @@ class HostMujoco(Mujoco):
         """``init(qpos, qvel)`` if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``."""
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         flag = jnp.asarray(done, jnp.result_type(float))
-        return self._call(
+        return self._on_host(
             self._world_step_or_init, nstep, flag, qpos, qvel, *state, data.native, ctrl
         )
 
@@ -95,7 +95,7 @@ class HostMujoco(Mujoco):
         warmstart = jax.ShapeDtypeStruct((*mj_data.qacc_warmstart.shape, words), np.uint32)
         return Data(**shapes, native=warmstart)
 
-    def _call(self, host: Any, nstep: int, *args: chex.Array) -> Data[jax.Array]:
+    def _on_host(self, host: Any, nstep: int, *args: chex.Array) -> Data[jax.Array]:
         """Run ``host(scratch, out, i, *args_i)`` per world in one callback.
 
         Inputs and outputs cross the callback as ``uint32`` bits, so their precision is

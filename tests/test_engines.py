@@ -8,7 +8,6 @@ floating-point rounding elsewhere.
 
 import copy
 import ctypes
-import dataclasses
 import gc
 import json
 import platform
@@ -136,12 +135,11 @@ def test_engine_selects_the_mujoco_backend():
     assert phys.engine is not None and phys.engine.version == "3.1.6"
 
 
-def test_engine_steps_only_through_the_ffi_library():
+def test_an_engine_without_its_library_raises(monkeypatch):
     env = mjnax.env.make("gymnasium/Hopper-v5", engine="3.1.6")
-    python = dataclasses.replace(cast(physics.Mujoco, env.physics), native=False)
-    data = env.physics.init(jnp.asarray(env.physics.mj_model.qpos0), jnp.zeros(6))
-    with pytest.raises(RuntimeError, match="steps only through mjnax's ffi library"):
-        python.init(data.qpos, data.qvel)
+    monkeypatch.setitem(native._natives, "3.1.6", "no library here")
+    with pytest.raises(RuntimeError, match="MuJoCo 3.1.6 only through its ffi.*no library here"):
+        env.physics.init(jnp.asarray(env.physics.mj_model.qpos0), jnp.zeros(6))
 
 
 @pytest.mark.parametrize("version", SHIPPED)

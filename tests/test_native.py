@@ -66,7 +66,6 @@ def assert_bits_equal(a: Any, b: Any) -> None:
 @pytest.mark.parametrize("name", sorted(set(mx.registry.names()) - ENGINES))
 def test_native_steps_every_env_as_the_host_reference(name):
     env, python = pair(name)
-    assert env.physics._native() is not None
     assert_bits_equal(rollout(env), rollout(python))
 
 
@@ -206,15 +205,31 @@ def test_lowering_off_the_cpu_names_the_fix(platform):
         traced.lower(lowering_platforms=(platform,))
 
 
-def test_a_callback_set_before_tracing_uses_the_python_path():
-    env, python = pair("gymnasium/Hopper-v5")
+@pytest.mark.parametrize("autoreset", ["sync", "nosync"])
+def test_a_compiled_step_calls_the_ffi_and_no_python(autoreset):
+    env, _ = pair("gymnasium/Hopper-v5", autoreset)
+    keys = jax.random.split(jax.random.key(0), 4)
+    state = jax.vmap(env.init)(keys)
+    hlo = jax.jit(jax.vmap(env.step)).lower(keys, jnp.zeros((4, 3)), state).as_text()
+    assert "mjnax" in hlo and "callback" not in hlo
+
+
+def test_a_callback_set_before_tracing_raises():
+    env, _ = pair("gymnasium/Hopper-v5")
     callbacks.set_mjcb_control(lambda m, d: None)
     try:
-        assert not native.available() and env.physics._native() is None
-        assert_bits_equal(rollout(env, steps=2), rollout(python, steps=2))
+        with pytest.raises(RuntimeError, match="a MuJoCo callback or handler is set"):
+            jax.vmap(env.init)(jax.random.split(jax.random.key(0), 2))
     finally:
         callbacks.set_mjcb_control(None)
     assert native.available()
+
+
+def test_a_missing_library_raises(monkeypatch: Any):
+    env, _ = pair("gymnasium/Hopper-v5")
+    monkeypatch.setitem(native._natives, None, "no library here")
+    with pytest.raises(RuntimeError, match="only through its ffi library.*no library here"):
+        env.init(jax.random.key(0))
 
 
 def test_a_callback_set_after_tracing_raises():
