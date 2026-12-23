@@ -7,7 +7,8 @@ installed ``mujoco`` bindings; a version, that of a pinned engine. Loading the f
 off MuJoCo's per-stage profiler (``mjcb_time``, which fills ``MjData.timer``) for the whole
 process, since its clock reads cost more than the physics of small models; set
 ``MJNAX_TIMERS=1`` to keep it. Python owns the lifetime of a model's native context: a
-:class:`Context` is held by its owner and by every executable that calls it.
+:class:`Context` is held by its owner and by every executable that calls it. The op lowers
+for the CPU only; a computation compiled for another platform raises, naming the fix.
 
 Public functions:
     available: Whether the library of a MuJoCo release can step now.
@@ -496,4 +497,20 @@ def _lower(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
     )
 
 
+def _refuse(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
+    """Refuse to lower for a platform other than the CPU.
+
+    Raises:
+        RuntimeError: Always, naming how to place the computation on the CPU.
+    """
+    platforms = ", ".join(ctx.module_context.platforms)
+    raise RuntimeError(
+        f"mjnax's Mujoco backend runs on the CPU only, but this computation is compiled "
+        f"for {platforms}: place its inputs on the CPU, e.g. with "
+        "jax.device_put(x, jax.devices('cpu')[0]), or run it under "
+        "jax.default_device(jax.devices('cpu')[0])"
+    )
+
+
+mlir.register_lowering(_p, _refuse)
 mlir.register_lowering(_p, _lower, platform="cpu")

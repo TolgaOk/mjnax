@@ -194,6 +194,18 @@ def test_worlds_after_mujoco_errors_on_the_same_data_step_exactly():
     assert done.stdout.split()[-1] == "True"
 
 
+FREE = '<mujoco><worldbody><body><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+
+
+@pytest.mark.parametrize("platform", ["cuda", "rocm", "tpu"])
+def test_lowering_off_the_cpu_names_the_fix(platform):
+    sim = physics.Mujoco(structs.MjModel.from_xml_string(FREE))
+    traced = jax.jit(sim.init).trace(jnp.zeros(7).at[3].set(1.0), jnp.zeros(6))
+    assert "mjnax" in traced.lower(lowering_platforms=("cpu",)).as_text()
+    with pytest.raises(RuntimeError, match=f"compiled for {platform}.*jax.device_put"):
+        traced.lower(lowering_platforms=(platform,))
+
+
 def test_a_callback_set_before_tracing_uses_the_python_path():
     env, python = pair("gymnasium/Hopper-v5")
     callbacks.set_mjcb_control(lambda m, d: None)
