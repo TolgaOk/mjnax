@@ -375,3 +375,77 @@ def test_detached_state_steps_exactly_as_the_physics_data(name, backend):
 
     for a, b in zip(ours(keys, acts), direct(acts), strict=True):
         np.testing.assert_array_equal(a, b)
+
+
+RESETS: list[int] = []
+
+
+@dataclasses.dataclass(frozen=True)
+class CountedReset:
+    """A task whose reset reports how many worlds it ran for."""
+
+    inner: Any
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def reset(self, key: jax.Array, phys: Any) -> Any:
+        jax.debug.callback(lambda v: RESETS.append(int(np.size(v))), jax.random.key_data(key)[0])
+        return self.inner.reset(key, phys)
+
+
+def counted(seeds: int, worlds: int, done: np.ndarray) -> int:
+    """Worlds whose reset ran in one nested-vmap sync step with ``done`` worlds."""
+    env = make("gymnasium/Hopper-v5", physics.Mjx, "sync")
+    env = dataclasses.replace(env, task=CountedReset(env.task))
+    keys = jax.random.split(jax.random.key(0), (seeds, worlds))
+    state = jax.jit(jax.vmap(jax.vmap(env.init)))(keys)
+    state = dataclasses.replace(state, done=jnp.asarray(done))
+    acts = jnp.zeros((seeds, worlds, *cast(Box, env.spec.act).shape))
+    step = jax.jit(jax.vmap(jax.vmap(env.step)))
+    jax.block_until_ready(step(keys, acts, state))
+    RESETS.clear()
+    jax.block_until_ready(step(keys, acts, state))
+    return sum(RESETS)
+
+
+@pytest.mark.parametrize(
+    ("done", "fewest", "most"),
+    [("none", 0, 0), ("one", 1, 15), ("all", 16, 16)],
+)
+def test_nested_vmap_resets_only_done_worlds(done, fewest, most):
+    mask = {
+        "none": np.zeros((2, 8), bool),
+        "one": np.zeros((2, 8), bool).reshape(-1).copy(),
+        "all": np.ones((2, 8), bool),
+    }[done]
+    if done == "one":
+        mask[5] = True
+        mask = mask.reshape(2, 8)
+    assert fewest <= counted(2, 8, mask) <= most
+
+
+NESTED = [
+    ("gymnasium/Hopper-v5", physics.Mjx),
+    ("gymnasium/Hopper-v5", physics.Mujoco),
+    ("playground/CheetahRun", physics.Mujoco),
+]
+
+
+@pytest.mark.parametrize(("name", "backend"), NESTED)
+def test_nested_vmap_sync_steps_as_a_flat_vmap(name, backend):
+    env = make(name, backend, "sync")
+    keys, acts = inputs(env)
+    init_keys = jax.random.split(jax.random.key(2), WORLDS)
+    flat_step, nested_step = jax.jit(jax.vmap(env.step)), jax.jit(jax.vmap(jax.vmap(env.step)))
+    flat = jax.jit(jax.vmap(env.init))(init_keys)
+    nested = jax.tree.map(lambda x: x.reshape(2, WORLDS // 2, *x.shape[1:]), flat)
+    split = lambda x: x.reshape(2, WORLDS // 2, *x.shape[1:])  # noqa: E731
+    for key, act in zip(keys, acts, strict=True):
+        a, flat = flat_step(key, act, flat)
+        b, nested = nested_step(split(key), split(act), nested)
+        for x, y in zip(jax.tree.leaves((a, flat)), jax.tree.leaves((b, nested)), strict=True):
+            np.testing.assert_allclose(split(np.asarray(x)), y, rtol=1e-5, atol=1e-5)
+        if backend is physics.Mujoco:
+            for x, y in zip(jax.tree.leaves(flat.data), jax.tree.leaves(nested.data), strict=True):
+                np.testing.assert_array_equal(split(np.asarray(x)), y)
