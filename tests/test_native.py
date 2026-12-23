@@ -1,4 +1,4 @@
-"""The native C MuJoCo path steps exactly as the Python path, safely across threads."""
+"""The ffi library steps exactly as each world alone on the host, safely across threads."""
 
 from __future__ import annotations
 
@@ -10,12 +10,14 @@ import pickle
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from host import host
 from mujoco import _callbacks as callbacks
 from mujoco import _structs as structs
 
@@ -30,11 +32,11 @@ ENGINES = {"gym/Ant-v2"}
 
 
 def pair(name: str, autoreset: Any = "sync") -> tuple[Any, Any]:
-    """The native env and the same env on the Python path, with episodes of three steps."""
+    """The env and the same env on the host reference, with episodes of three steps."""
     env = mx.make(name, autoreset=autoreset, backend=physics.Mujoco)
     env = dataclasses.replace(env, spec=dataclasses.replace(env.spec, max_eps_len=3))
     assert isinstance(env.physics, physics.Mujoco)
-    python = dataclasses.replace(env, physics=dataclasses.replace(env.physics, native=False))
+    python = dataclasses.replace(env, physics=host(env.physics))
     return env, python
 
 
@@ -62,20 +64,19 @@ def assert_bits_equal(a: Any, b: Any) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(set(mx.registry.names()) - ENGINES))
-def test_native_steps_every_env_as_the_python_path(name):
+def test_native_steps_every_env_as_the_host_reference(name):
     env, python = pair(name)
-    assert env.physics._native() is not None and python.physics._native() is None
     assert_bits_equal(rollout(env), rollout(python))
 
 
 @pytest.mark.parametrize("name", ["gymnasium/Hopper-v5", "gymnasium/Humanoid-v5"])
-def test_native_steps_as_the_python_path_in_double_precision(name):
+def test_native_steps_as_the_host_reference_in_double_precision(name):
     with jax.enable_x64(True):
         env, python = pair(name)
         assert_bits_equal(rollout(env), rollout(python))
 
 
-def test_restart_modes_match_the_python_path():
+def test_restart_modes_match_the_host_reference():
     for autoreset, restart in [("nosync", "fresh"), ("sync", "cached"), ("off", "fresh")]:
         env, python = pair("playground/FingerTurnEasy", autoreset)
         env, python = (dataclasses.replace(e, restart=restart) for e in (env, python))
@@ -154,6 +155,7 @@ def test_a_mujoco_error_in_a_world_raises_and_the_next_call_works():
 
 ERRORS_SCRIPT = """
 import dataclasses, jax, jax.numpy as jnp, numpy as np
+from host import host
 from mujoco import _structs as structs
 from mjnax.env import physics
 boxes = "".join(
@@ -172,14 +174,14 @@ for _ in range(6):
 qpos = np.asarray(model.qpos0).copy()
 qpos[2::7] = 0.09
 native = init(jnp.asarray(qpos), qvel)
-python = jax.jit(dataclasses.replace(small, native=False).init)(jnp.asarray(qpos), qvel)
+python = jax.jit(host(small).init)(jnp.asarray(qpos), qvel)
 same = all(np.array_equal(a, b) for a, b in zip(jax.tree.leaves(native), jax.tree.leaves(python)))
 print(same)
 """
 
 
 def test_worlds_after_mujoco_errors_on_the_same_data_step_exactly():
-    env = {**os.environ, "MJNAX_NTHREAD": "1"}
+    env = {**os.environ, "MJNAX_NTHREAD": "1", "PYTHONPATH": str(Path(__file__).parent)}
     done = subprocess.run(
         [sys.executable, "-c", ERRORS_SCRIPT],
         env=env,
@@ -191,15 +193,43 @@ def test_worlds_after_mujoco_errors_on_the_same_data_step_exactly():
     assert done.stdout.split()[-1] == "True"
 
 
-def test_a_callback_set_before_tracing_uses_the_python_path():
-    env, python = pair("gymnasium/Hopper-v5")
+FREE = '<mujoco><worldbody><body><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+
+
+@pytest.mark.parametrize("platform", ["cuda", "rocm", "tpu"])
+def test_lowering_off_the_cpu_names_the_fix(platform):
+    sim = physics.Mujoco(structs.MjModel.from_xml_string(FREE))
+    traced = jax.jit(sim.init).trace(jnp.zeros(7).at[3].set(1.0), jnp.zeros(6))
+    assert "mjnax" in traced.lower(lowering_platforms=("cpu",)).as_text()
+    with pytest.raises(RuntimeError, match=f"compiled for {platform}.*with jax.default_device"):
+        traced.lower(lowering_platforms=(platform,))
+
+
+@pytest.mark.parametrize("autoreset", ["sync", "nosync"])
+def test_a_compiled_step_calls_the_ffi_and_no_python(autoreset):
+    env, _ = pair("gymnasium/Hopper-v5", autoreset)
+    keys = jax.random.split(jax.random.key(0), 4)
+    state = jax.vmap(env.init)(keys)
+    hlo = jax.jit(jax.vmap(env.step)).lower(keys, jnp.zeros((4, 3)), state).as_text()
+    assert "mjnax" in hlo and "callback" not in hlo
+
+
+def test_a_callback_set_before_tracing_raises():
+    env, _ = pair("gymnasium/Hopper-v5")
     callbacks.set_mjcb_control(lambda m, d: None)
     try:
-        assert not native.available() and env.physics._native() is None
-        assert_bits_equal(rollout(env, steps=2), rollout(python, steps=2))
+        with pytest.raises(RuntimeError, match="a MuJoCo callback or handler is set"):
+            jax.vmap(env.init)(jax.random.split(jax.random.key(0), 2))
     finally:
         callbacks.set_mjcb_control(None)
     assert native.available()
+
+
+def test_a_missing_library_raises(monkeypatch: Any):
+    env, _ = pair("gymnasium/Hopper-v5")
+    monkeypatch.setitem(native._natives, None, "no library here")
+    with pytest.raises(RuntimeError, match="only through its ffi library.*no library here"):
+        env.init(jax.random.key(0))
 
 
 def test_a_callback_set_after_tracing_raises():
@@ -397,7 +427,7 @@ def test_a_world_after_one_that_fell_asleep_steps_exactly():
 
     sim = physics.Mujoco(model)
     native = run(sim)
-    python = run(dataclasses.replace(sim, native=False))
+    python = run(host(sim))
     assert_bits_equal(native, python)
 
 
@@ -408,11 +438,11 @@ DAMPED = (
 
 
 @pytest.mark.parametrize("x64", [False, True])
-def test_subnormal_numbers_step_as_the_python_path(x64):
+def test_subnormal_numbers_step_as_the_host_reference(x64):
     with jax.enable_x64(x64):
         model = structs.MjModel.from_xml_string(DAMPED)
         sim = physics.Mujoco(model)
-        python = dataclasses.replace(sim, native=False)
+        python = host(sim)
         dtype = jnp.result_type(float)
         tiny = np.finfo(dtype).smallest_normal
         qvel = jnp.asarray(np.geomspace(64 * tiny, tiny / 64, 256), dtype)[:, None]
