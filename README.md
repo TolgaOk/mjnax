@@ -1,6 +1,4 @@
-<img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/logo.png" align="left" width="96" alt="">
-
-# mjnax
+# <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/logo.png" align="left" width="88" alt=""> mjnax
 
 [![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org)
 [![JAX](https://img.shields.io/badge/jax-0.12.1-orange)](https://github.com/jax-ml/jax)
