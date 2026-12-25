@@ -304,6 +304,7 @@ def test_a_large_batch_runs_on_the_pool_threads_only(tmp_path):
 def test_contexts_are_freed_with_their_owners_and_executables():
     lib = native._loaded().lib
     xml = '<mujoco model="freed"><worldbody><body><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+    gc.collect()
     start = lib.mjnax_context_count()
     one = physics.Mujoco(structs.MjModel.from_xml_string(xml))
     two = physics.Mujoco(structs.MjModel.from_xml_string(xml))
@@ -321,6 +322,7 @@ def test_contexts_are_freed_with_their_owners_and_executables():
 
 def test_contexts_of_eager_calls_are_freed_with_their_owners():
     lib = native._loaded().lib
+    gc.collect()
     start = lib.mjnax_context_count()
     qpos, qvel = jnp.zeros(7).at[3].set(1.0), jnp.zeros(6)
     for i in range(20):

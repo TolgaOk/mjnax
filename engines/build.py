@@ -96,16 +96,24 @@ def download(url: str, path: pathlib.Path, sha256: str) -> pathlib.Path:
 
 
 def distribution(config: dict, version: str, platform: str, cache: pathlib.Path) -> pathlib.Path:
-    """The official distribution of a release for a wheel platform, downloaded and verified."""
+    """The official distribution of a release for a wheel platform, downloaded and verified.
+
+    A PyPI wheel is the release's file with the pinned SHA-256, whatever its Python tag.
+
+    Raises:
+        ValueError: If PyPI lists no file of the release with the pinned SHA-256.
+    """
     platform = SOURCES.get(platform, platform)
     sha256 = config["sha256"][version][platform]
     if version in config["archive"]:
         url = config["archive"][version]["url"][platform]
         return download(url, cache / url.rsplit("/", 1)[1], sha256)
-    name = config["wheel"].format(version=version, platform=platform)
     with urllib.request.urlopen(config["source"].format(version=version)) as response:
-        urls = {item["filename"]: item["url"] for item in json.load(response)["urls"]}
-    return download(urls[name], cache / name, sha256)
+        urls = {item["digests"]["sha256"]: item["url"] for item in json.load(response)["urls"]}
+    if sha256 not in urls:
+        raise ValueError(f"PyPI lists no mujoco {version} file with SHA-256 {sha256}")
+    url = urls[sha256]
+    return download(url, cache / url.rsplit("/", 1)[1], sha256)
 
 
 def members(path: pathlib.Path) -> dict[str, bytes]:

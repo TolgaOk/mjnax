@@ -19,7 +19,7 @@ dependencies = [
     "chex>=0.1.92",
     "h5py>=3.16.0",
     "jax>=0.12.1,<0.13",
-    "mjnax-engines==0.2.0",
+    "mjnax-engines==0.3.0",
     "mujoco==4.1.0",
     "mujoco-mjx==4.1.0",
 ]
