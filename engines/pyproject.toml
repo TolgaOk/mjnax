@@ -1,6 +1,6 @@
 [project]
 name = "mjnax-engines"
-version = "0.3.0"
+version = "0.2.1"
 description = "Pinned MuJoCo C libraries and mjnax's batched, threaded XLA FFI steps on each, loadable side by side in one process."
 readme = "README.md"
 requires-python = ">=3.10"
