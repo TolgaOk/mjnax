@@ -103,6 +103,37 @@ def _rejection_sample(
     return jax.lax.while_loop(lambda c: ~accept(c[1]), redraw, (key, sample(sub)))[1]
 
 
+def _reacher_reset(key: jax.Array, phys: Physics[Data]) -> Data:
+    """Perturb the arm, draw a target in a disc of radius 0.2, and hold it still."""
+    key_pos, key_goal, key_vel = jrd.split(key, 3)
+    nq, nv = phys.mj_model.nq, phys.mj_model.nv
+    qpos = jrd.uniform(key_pos, (nq,), minval=-0.1, maxval=0.1) + jnp.asarray(phys.mj_model.qpos0)
+    goal = _rejection_sample(
+        key_goal,
+        lambda k: jrd.uniform(k, (2,), minval=-0.2, maxval=0.2),
+        lambda g: jnp.linalg.norm(g) < 0.2,
+    )
+    qvel = jrd.uniform(key_vel, (nv,), minval=-5e-3, maxval=5e-3)
+    return phys.init(qpos.at[-2:].set(goal), qvel.at[-2:].set(0.0))
+
+
+def _pusher_reset(key: jax.Array, phys: Physics[Data]) -> Data:
+    """Draw a cylinder position more than 0.17 from the goal at the origin."""
+    key_cyl, key_vel = jrd.split(key)
+    nv = phys.mj_model.nv
+    goal = jnp.zeros(2)
+    cylinder = _rejection_sample(
+        key_cyl,
+        lambda k: jrd.uniform(
+            k, (2,), minval=jnp.array([-0.3, -0.2]), maxval=jnp.array([0.0, 0.2])
+        ),
+        lambda c: jnp.linalg.norm(c - goal) > 0.17,
+    )
+    qpos = jnp.asarray(phys.mj_model.qpos0).at[-4:-2].set(cylinder).at[-2:].set(goal)
+    qvel = jrd.uniform(key_vel, (nv,), minval=-5e-3, maxval=5e-3).at[-4:].set(0.0)
+    return phys.init(qpos, qvel)
+
+
 def _square_sum(x: jax.Array) -> jax.Array:
     """Sum of squared entries."""
     return jnp.sum(jnp.square(x))
@@ -873,18 +904,7 @@ class Reacher:
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Perturb the arm, draw a target in a disc of radius 0.2, and hold it still."""
-        key_pos, key_goal, key_vel = jrd.split(key, 3)
-        nq, nv = phys.mj_model.nq, phys.mj_model.nv
-        qpos = jrd.uniform(key_pos, (nq,), minval=-0.1, maxval=0.1) + jnp.asarray(
-            phys.mj_model.qpos0
-        )
-        goal = _rejection_sample(
-            key_goal,
-            lambda k: jrd.uniform(k, (2,), minval=-0.2, maxval=0.2),
-            lambda g: jnp.linalg.norm(g) < 0.2,
-        )
-        qvel = jrd.uniform(key_vel, (nv,), minval=-5e-3, maxval=5e-3)
-        return phys.init(qpos.at[-2:].set(goal), qvel.at[-2:].set(0.0))
+        return _reacher_reset(key, phys)
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
@@ -950,19 +970,7 @@ class Pusher:
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Draw a cylinder position more than 0.17 from the goal at the origin."""
-        key_cyl, key_vel = jrd.split(key)
-        nv = phys.mj_model.nv
-        goal = jnp.zeros(2)
-        cylinder = _rejection_sample(
-            key_cyl,
-            lambda k: jrd.uniform(
-                k, (2,), minval=jnp.array([-0.3, -0.2]), maxval=jnp.array([0.0, 0.2])
-            ),
-            lambda c: jnp.linalg.norm(c - goal) > 0.17,
-        )
-        qpos = jnp.asarray(phys.mj_model.qpos0).at[-4:-2].set(cylinder).at[-2:].set(goal)
-        qvel = jrd.uniform(key_vel, (nv,), minval=-5e-3, maxval=5e-3).at[-4:].set(0.0)
-        return phys.init(qpos, qvel)
+        return _pusher_reset(key, phys)
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
