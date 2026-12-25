@@ -3,7 +3,7 @@ name = "mjnax"
 authors = [
     {name = "Tolga Ok", email = "tok@tudelft.nl"}
 ]
-version = "0.3.0"
+version = "0.3.1"
 requires-python = ">=3.13"
 readme = "README.md"
 description = "MuJoCo environments and offline datasets as JAX components."

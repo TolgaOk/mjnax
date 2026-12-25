@@ -73,39 +73,12 @@ _, rewards = jax.jit(episode)(keys)
 
 On CPU, all worlds of a `vmap` step in one C++ call on a native thread pool; `MJNAX_NTHREAD` sets its size.
 
-## Datasets and platforms
-
-Each dataset runs on the MuJoCo release it was recorded with.
-
-| Datasets | MuJoCo | Linux x86_64 | Windows x64 | macOS arm64 | Linux aarch64 |
-|---|---|---|---|---|---|
-| `d4rl/*-v2` (24) | 2.1.0 | exact | < 1e-11 | not available | not available |
-| `minari/*-v0` (27) | 3.1.6 | exact | < 1e-9 | < 1e-9 | < 1e-9 |
-| `minari/ant-expert-v0` | 3.2.3 | exact | < 1e-9 | < 1e-9 | < 1e-9 |
-
-Rounding differences grow over an episode; these bounds hold over the first 30 to 50 steps, in our tests.
-D4RL is exact to gym and mujoco-py on MuJoCo 2.1.0, which recorded it; its files store float32 observations, so replays match them to float32 precision.
-Recorded MuJoCo releases ship in `mjnax-engines` and run only on the CPU backend.
-
 ## Installation
 
 ```bash
-# pip
 pip install mjnax
-pip install "mjnax[warp]"   # MJX-Warp backend, NVIDIA GPU
-pip install "mjnax[mjweb]"  # web renderer
-# uv
-uv add mjnax
-uv add "mjnax[warp,mjweb]"
-```
-
-From source:
-
-```bash
-git clone https://github.com/TolgaOk/mjnax.git
-cd mjnax
-uv sync --extra mjweb
-uv run python engines/build.py --inplace  # MuJoCo releases and the ffi library
+pip install "mjnax[warp]"   # with MJX-Warp backend on NVIDIA GPUs
+pip install "mjnax[mjweb]"  # with web renderer
 ```
 
 
