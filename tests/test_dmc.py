@@ -1,0 +1,128 @@
+"""Parity of the ported DeepMind Control Suite tasks with dm_control 1.0.53."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import dataclasses
+import functools
+import math
+import multiprocessing
+from collections.abc import Iterator
+from typing import cast
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from dmc_reference import resets, rollout
+
+import mjnax.env
+from mjnax.env import dmc, physics
+from mjnax.env.env import Box
+
+SUITE = {
+    "dmc/CartpoleBalance": ("cartpole", "balance"),
+    "dmc/CartpoleBalanceSparse": ("cartpole", "balance_sparse"),
+    "dmc/CartpoleSwingup": ("cartpole", "swingup"),
+    "dmc/CartpoleSwingupSparse": ("cartpole", "swingup_sparse"),
+    "dmc/CheetahRun": ("cheetah", "run"),
+    "dmc/WalkerStand": ("walker", "stand"),
+    "dmc/WalkerWalk": ("walker", "walk"),
+    "dmc/WalkerRun": ("walker", "run"),
+}
+NAMES = [recipe.name for recipe in dmc.RECIPES]
+STEPS = 300
+WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
+
+
+@pytest.fixture(scope="module")
+def reference() -> Iterator[concurrent.futures.ProcessPoolExecutor]:
+    """A spawned process that runs dm_control."""
+    context = multiprocessing.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(1, mp_context=context) as pool:
+        yield pool
+
+
+def test_every_task_has_a_reference():
+    assert sorted(SUITE) == sorted(NAMES)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_spec_matches_dm_control(name, reference):
+    env = mjnax.env.make(name)
+    ref = reference.submit(rollout, *SUITE[name], 0, 1).result()
+    act = cast(Box, env.spec.act)
+    assert cast(Box, env.spec.obs).shape == ref["obs0"].shape
+    np.testing.assert_array_equal(act.low, ref["low"])
+    np.testing.assert_array_equal(act.high, ref["high"])
+    assert env.spec.dt == pytest.approx(float(ref["dt"]))
+    assert env.spec.max_eps_len == math.ceil(float(ref["limit"]))
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_trajectory_matches_dm_control_bitwise_on_mujoco(name, reference):
+    """Start from dm_control's state and warm start after a reset, then step both."""
+    ref = reference.submit(rollout, *SUITE[name], 0, STEPS).result()
+    with jax.enable_x64(True):
+        env = mjnax.env.make(name)
+        data = env.physics.init(jnp.asarray(ref["qpos"]), jnp.asarray(ref["qvel"]))
+        state = env.State(data=dataclasses.replace(data, native=jnp.asarray(ref["warmstart"])))
+        np.testing.assert_array_equal(env.obs(state), ref["obs0"])
+        step = jax.jit(env.step)
+        key = jax.random.key(0)
+        for t, act in enumerate(ref["act"]):
+            out, state = step(key, jnp.asarray(act), state)
+            np.testing.assert_array_equal(out.nobs, ref["obs"][t], err_msg=f"step {t}")
+            np.testing.assert_allclose(out.rew, ref["rew"][t], rtol=1e-12, atol=1e-12)
+            assert not bool(out.term)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_reset_distribution_matches_dm_control(name, reference):
+    """Cheetah settles into a heavy-tailed distribution, whose spread 300 resets of
+    dm_control itself estimate only to about 30%."""
+    count = 1000
+    env = mjnax.env.make(name)
+    keys = jax.random.split(jax.random.key(0), count)
+    data = jax.jit(jax.vmap(lambda k: env.task.reset(k, env.physics)))(keys)
+    ours = np.concatenate([np.asarray(data.qpos), np.asarray(data.qvel)], axis=1)
+    theirs = reference.submit(resets, *SUITE[name], count).result()
+    scale = np.maximum(theirs.std(axis=0), 1e-12)
+    np.testing.assert_allclose(
+        ours.mean(axis=0), theirs.mean(axis=0), atol=float(6 * scale.max() / np.sqrt(count))
+    )
+    np.testing.assert_allclose(ours.std(axis=0), theirs.std(axis=0), rtol=0.2, atol=1e-7)
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+@pytest.mark.parametrize("name", NAMES)
+def test_task_runs_on_mjx_backends(name, backend):
+    env = mjnax.env.make(name, backend=backend)
+    keys = jax.random.split(jax.random.key(0), 4)
+    state = jax.vmap(env.init)(keys)
+    act = jnp.zeros((4, *cast(Box, env.spec.act).shape))
+    obs = jax.jit(jax.vmap(env.step))(keys, act, state)[0].nobs
+    assert obs.shape == (4, *cast(Box, env.spec.obs).shape)
+    assert np.isfinite(np.asarray(obs)).all()
+
+
+@pytest.mark.parametrize("backend", [physics.Mujoco, physics.Mjx, WARP])
+def test_tasks_end_steps_with_mj_step1(backend):
+    for name in NAMES:
+        phys = mjnax.env.make(name, backend=backend).physics
+        assert isinstance(phys, physics.Mujoco | physics.Mjx | physics.MjxWarp) and phys.step1, name
+
+
+@pytest.mark.parametrize(("backend", "tol"), [(physics.Mujoco, 0.0), (physics.Mjx, 1e-12)])
+def test_steps_leave_kinematics_at_the_new_state(backend, tol):
+    """MJX compiles the forward pass differently inside and outside the step."""
+    with jax.enable_x64(True):
+        env = mjnax.env.make("dmc/WalkerWalk", backend=backend)
+        state = env.init(jax.random.key(0))
+        act = jnp.full(cast(Box, env.spec.act).shape, 0.5)
+        data = jax.jit(env.step)(jax.random.key(1), act, state)[1].data
+        fresh = env.physics.init(data.qpos, data.qvel)
+        for name in physics.STEP1:
+            np.testing.assert_allclose(
+                getattr(data, name), getattr(fresh, name), rtol=tol, atol=tol, err_msg=name
+            )

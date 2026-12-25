@@ -10,6 +10,7 @@ description = "MuJoCo environments and offline datasets as JAX components."
 license = "MIT AND Apache-2.0"
 license-files = [
     "LICENSE",
+    "mjnax/assets/dmc/LICENSE",
     "mjnax/assets/gym/LICENSE",
     "mjnax/assets/gym/original/LICENSE",
     "mjnax/assets/gymnasium/LICENSE",
@@ -80,6 +81,7 @@ dev = [
     "warp-lang==1.19.0",
 ]
 reference = [
+    "dm-control==1.0.53",
     "gymnasium[mujoco]==1.4.0",
     "playground==0.2.0",
 ]
@@ -90,6 +92,8 @@ scripts = [
 
 [tool.uv]
 default-groups = ["dev", "reference"]
+# dm-control's suite never imports labmaze, which has no wheels for Python 3.13.
+override-dependencies = ["labmaze; sys_platform == 'never'"]
 
 [tool.uv.workspace]
 members = ["mjweb", "engines"]
