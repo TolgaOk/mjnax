@@ -1,9 +1,12 @@
-# <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/logo.png" width="40" alt=""> mjnax
+<img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/logo.png" align="left" width="96" alt="">
+
+# mjnax
 
 [![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org)
 [![JAX](https://img.shields.io/badge/jax-0.12.1-orange)](https://github.com/jax-ml/jax)
 [![MuJoCo](https://img.shields.io/badge/mujoco-4.1.0-green)](https://github.com/google-deepmind/mujoco)
 [![PyPI](https://img.shields.io/pypi/v/mjnax)](https://pypi.org/project/mjnax/)
+<br clear="left">
 
 A **unified JAX interface** for MuJoCo environments and offline RL datasets, built for exact parity with the original papers.
 It provides a C++ CPU backend built on `jax.ffi`, plus the [`mjx`](https://mujoco.readthedocs.io/en/stable/mjx.html) and `mjx-warp` backends, all compatible with `jit`, `vmap`, and `scan`.
