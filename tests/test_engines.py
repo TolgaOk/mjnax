@@ -1,9 +1,11 @@
 """Tests of tasks stepped on pinned MuJoCo engines.
 
 The fixtures replay recorded trajectories: Minari's own episodes for MuJoCo 3.1.6 and 3.2.3,
-and gym 0.23.1 on mujoco-py with MuJoCo 2.1.0 for the D4RL tasks. Observations are
-compared bit for bit on Linux x86_64, the platform both were recorded on, and to
-floating-point rounding elsewhere.
+gym 0.23.1 on mujoco-py with MuJoCo 2.1.0 for the D4RL tasks, and Gymnasium 1.4.0 on
+MuJoCo 2.3.7 for the Gymnasium v4 tasks. Observations are compared bit for bit on Linux
+x86_64, the platform all were recorded on, and to floating-point rounding elsewhere; there,
+the v4 observations may differ by one unit in the last place, as XLA rounds sines and
+cosines differently from numpy.
 """
 
 import copy
@@ -37,10 +39,18 @@ SHIPPED = mjnax_engines.versions()
 EXACT = sys.platform == "linux" and platform.machine() == "x86_64"
 MINARI = json.loads((DATA / "minari_engines.json").read_text())["cases"]
 MUJOCO_PY = json.loads((DATA / "mujoco210_engines.json").read_text())["cases"]
+GYMNASIUM_V4 = json.loads((DATA / "gymnasium237_engines.json").read_text())["cases"]
 
 
-def _replay(case: dict) -> tuple[np.ndarray, np.ndarray]:
-    """Observations and rewards of a case's actions from its reset state, in float64."""
+def _case_id(case: dict) -> str:
+    """Test id of a Gymnasium v4 case from its env, seed, and options."""
+    options = [f"{key}={value}" for key, value in case["env_kwargs"].items() if key != "engine"]
+    return ",".join([case["env"], f"seed={case['seed']}", *options])
+
+
+def _replay(case: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Observations, rewards, and terminations of a case's actions from its reset state,
+    in float64."""
     engine = case["env_kwargs"]["engine"]
     if engine not in SHIPPED:
         pytest.skip(f"MuJoCo {engine} is not shipped for this platform")
@@ -48,15 +58,16 @@ def _replay(case: dict) -> tuple[np.ndarray, np.ndarray]:
         env = mjnax.env.make(case["env"], **case["env_kwargs"])
         phys, task = env.physics, env.task
         step = jax.jit(lambda data, act: phys.step(data, task.ctrl(act), task.frame_skip))
-        obs, reward = jax.jit(task.obs), jax.jit(task.reward)
+        obs, reward, term = jax.jit(task.obs), jax.jit(task.reward), jax.jit(task.term)
         data = phys.init(jnp.asarray(case["qpos"]), jnp.asarray(case["qvel"]))
-        observations, rewards = [], []
+        observations, rewards, terminations = [], [], []
         for act in map(jnp.asarray, case["actions"]):
             following = step(data, act)
             observations.append(np.asarray(obs(following)))
             rewards.append(float(reward(data, act, following)))
+            terminations.append(bool(term(data, act, following)))
             data = following
-    return np.array(observations), np.array(rewards)
+    return np.array(observations), np.array(rewards), np.array(terminations)
 
 
 def _assert_reproduced(ours: np.ndarray, recorded: list) -> None:
@@ -69,7 +80,7 @@ def _assert_reproduced(ours: np.ndarray, recorded: list) -> None:
 
 @pytest.mark.parametrize("case", MINARI, ids=[case["dataset"] for case in MINARI])
 def test_engine_reproduces_minari_observations(case):
-    observations, _ = _replay(case)
+    observations, _, _ = _replay(case)
     _assert_reproduced(observations, case["observations"])
 
 
@@ -77,12 +88,27 @@ def test_engine_reproduces_minari_observations(case):
 def test_engine_reproduces_mujoco_py(case):
     """Observations match bit for bit and rewards to 1e-12, as XLA fuses their arithmetic, on
     the recording platform; elsewhere both match to floating-point rounding."""
-    observations, rewards = _replay(case)
+    observations, rewards, _ = _replay(case)
     _assert_reproduced(observations, case["observations"])
     if EXACT:
         np.testing.assert_allclose(rewards, case["rewards"], rtol=0, atol=1e-12)
     else:
         _assert_reproduced(rewards, case["rewards"])
+
+
+@pytest.mark.parametrize("case", GYMNASIUM_V4, ids=[_case_id(case) for case in GYMNASIUM_V4])
+def test_engine_reproduces_gymnasium_v4(case):
+    """Observations match to one unit in the last place, as XLA rounds sines and cosines
+    differently from numpy, and rewards to 1e-12 on the recording platform; elsewhere both
+    match to floating-point rounding. Terminations match everywhere."""
+    observations, rewards, terminations = _replay(case)
+    if EXACT:
+        np.testing.assert_array_max_ulp(observations, np.asarray(case["observations"]), maxulp=1)
+        np.testing.assert_allclose(rewards, case["rewards"], rtol=0, atol=1e-12)
+    else:
+        _assert_reproduced(observations, case["observations"])
+        _assert_reproduced(rewards, case["rewards"])
+    np.testing.assert_array_equal(terminations, case["terminations"])
 
 
 @pytest.mark.parametrize("version", [v for v in SHIPPED if v.startswith("3.")])
