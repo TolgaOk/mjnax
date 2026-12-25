@@ -28,7 +28,7 @@ from mjnax.env.env import Box, Discrete
 pytestmark = pytest.mark.skipif(not native.available(), reason=str(native.reason()))
 
 WORLDS, STEPS = 6, 8
-ENGINES = {"gym/Ant-v2"}
+ENGINES = {"gym/Ant-v2", *(name for name in mx.registry.names() if name.endswith("-v4"))}
 
 
 def pair(name: str, autoreset: Any = "sync") -> tuple[Any, Any]:
