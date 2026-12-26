@@ -476,7 +476,7 @@ def test_spec_of_needs_a_model_compiled_by_mjnax():
 def test_mjx_view_fields_are_not_separate_leaves(backend):
     phys = backend(physics.load(ASSET))
     data = phys.init(jnp.zeros(1), jnp.zeros(1))
-    assert len(jax.tree.leaves(data)) == len(jax.tree.leaves(data.native))
+    assert len(jax.tree.leaves(data)) == len(jax.tree.leaves(data.native)) + 1  # and ncon
     stepped = jax.jit(lambda d: phys.step(d, jnp.ones(1), 2))(data)
     assert stepped.qpos is stepped.native.qpos
     np.testing.assert_array_equal(jax.tree.map(lambda x: x, stepped).xpos, stepped.xpos)
