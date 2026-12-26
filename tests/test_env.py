@@ -201,6 +201,15 @@ def test_backend_rejects_unimplemented_solver(backend):
             backend(mj_model)
 
 
+def test_mjx_refuses_a_model_that_asks_for_the_no_slip_solver():
+    """MJX's JAX implementation has no no-slip solver and would skip it silently."""
+    mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+    mj_model.opt.noslip_iterations = 4
+    with pytest.raises(ValueError, match="Mjx does not implement the no-slip solver"):
+        physics.Mjx(mj_model)
+    WARP(mj_model)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_backend_init_checks_shapes(backend):
     phys = backend(physics.load(ASSET))

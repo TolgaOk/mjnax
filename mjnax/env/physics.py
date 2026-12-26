@@ -650,8 +650,18 @@ class Mjx:
     step1: bool = False
 
     def __post_init__(self) -> None:
-        """Validate that the model's solver is implemented."""
+        """Validate that the model's solvers are implemented.
+
+        Raises:
+            ValueError: If the model asks for a constraint solver or the no-slip solver,
+                which MJX's JAX implementation lacks and would otherwise skip silently.
+        """
         _check_solver(self.mj_model, self)
+        if (iterations := int(self.mj_model.opt.noslip_iterations)) > 0:
+            raise ValueError(
+                f"Mjx does not implement the no-slip solver that the model asks for "
+                f"({iterations} iterations); MjxWarp and Mujoco do"
+            )
 
     @functools.cached_property
     def model(self) -> mjx.Model:
