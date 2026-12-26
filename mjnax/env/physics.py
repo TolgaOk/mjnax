@@ -536,17 +536,23 @@ def start(
     mj_model: structs.MjModel,
     qpos: chex.Array,
     qvel: chex.Array,
+    *,
+    act: chex.Array | None = None,
     mocap_pos: chex.Array | None = None,
     mocap_quat: chex.Array | None = None,
 ) -> dict[str, chex.Array]:
     """The state that ``init`` writes into reset data before ``mj_forward``.
 
-    A world starts at positions ``qpos: (nq,)`` and velocities ``qvel: (nv,)``, with its
-    mocap bodies at ``mocap_pos: (nmocap, 3)`` and ``mocap_quat: (nmocap, 4)``; each mocap
-    field not given takes its value after ``mj_resetData``, the bodies' poses in the model.
+    A world starts at positions ``qpos: (nq,)``, velocities ``qvel: (nv,)``, and actuator
+    activations ``act: (na,)``, with its mocap bodies at ``mocap_pos: (nmocap, 3)`` and
+    ``mocap_quat: (nmocap, 4)``. A field not given takes its value after ``mj_resetData``:
+    zero activations, and the mocap bodies' poses in the model.
     """
     chex.assert_shape(qpos, (mj_model.nq,))
     chex.assert_shape(qvel, (mj_model.nv,))
+    if act is None:
+        act = np.zeros(mj_model.na)
+    chex.assert_shape(act, (mj_model.na,))
     bodies = np.flatnonzero(mj_model.body_mocapid >= 0)
     order = np.argsort(mj_model.body_mocapid[bodies])
     if mocap_pos is None:
@@ -555,7 +561,13 @@ def start(
         mocap_quat = np.array(mj_model.body_quat[bodies[order]]).reshape(mj_model.nmocap, 4)
     chex.assert_shape(mocap_pos, (mj_model.nmocap, 3))
     chex.assert_shape(mocap_quat, (mj_model.nmocap, 4))
-    return {"qpos": qpos, "qvel": qvel, "mocap_pos": mocap_pos, "mocap_quat": mocap_quat}
+    return {
+        "qpos": qpos,
+        "qvel": qvel,
+        "act": act,
+        "mocap_pos": mocap_pos,
+        "mocap_quat": mocap_quat,
+    }
 
 
 #: Fields of ``mjModel`` that a world may carry its own values of: dm_control writes them each
@@ -657,6 +669,7 @@ class Mjx:
         qpos: chex.Array,
         qvel: chex.Array,
         *,
+        act: chex.Array | None = None,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
         model_fields: Mapping[str, chex.Array] | None = None,
@@ -667,7 +680,9 @@ class Mjx:
         Copies the inputs, so that donating the result never deletes the caller's arrays.
         """
         native = mjx.make_data(self.model, impl="jax")
-        fields = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
+        fields = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        )
         native = native.replace(
             **{name: jnp.array(value, native.qpos.dtype) for name, value in fields.items()}
         )
@@ -793,6 +808,7 @@ class MjxWarp:
         qpos: chex.Array,
         qvel: chex.Array,
         *,
+        act: chex.Array | None = None,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
         model_fields: Mapping[str, chex.Array] | None = None,
@@ -807,7 +823,9 @@ class MjxWarp:
         Raises:
             ValueError: If mujoco_warp does not batch a field of ``model_fields``.
         """
-        fields = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
+        fields = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        )
         native = jax.tree.map(jnp.copy, self._blank).replace(
             **{name: jnp.array(value, jnp.float32) for name, value in fields.items()}
         )
@@ -933,7 +951,7 @@ class MjxWarp:
 
 
 #: Program of ``Mujoco.init``: set the state and compute every quantity from it.
-_INIT = _ffi.Program((("mj_forward", 1),), ("qpos", "qvel", "mocap_pos", "mocap_quat"))
+_INIT = _ffi.Program((("mj_forward", 1),), ("qpos", "qvel", "act", "mocap_pos", "mocap_quat"))
 #: Fields that a step of ``Mujoco`` loads: the integration state that the outputs hold.
 _STEP_INPUTS = ("qpos", "qvel", "act", "time", "mocap_pos", "mocap_quat", "qacc_warmstart", "ctrl")
 
@@ -1029,13 +1047,16 @@ class Mujoco:
         qpos: chex.Array,
         qvel: chex.Array,
         *,
+        act: chex.Array | None = None,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
         model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[jax.Array]:
         """Create forward-computed data at a start; see :func:`start`. ``model_fields``
         gives the world its own values of fields of ``MODEL_FIELDS``."""
-        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
+        fresh = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        )
         own = own_fields(self.mj_model, model_fields)
         program = _ffi.Program(_INIT.calls, (*_INIT.inputs, *own))
         data = self._call(program, (*fresh.values(), *own.values()))
@@ -1071,6 +1092,7 @@ class Mujoco:
         qpos: chex.Array,
         qvel: chex.Array,
         *,
+        act: chex.Array | None = None,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
         model_fields: Mapping[str, chex.Array] | None = None,
@@ -1084,7 +1106,9 @@ class Mujoco:
         """
         chex.assert_shape(done, ())
         chex.assert_shape(ctrl, (self.mj_model.nu,))
-        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
+        fresh = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        )
         own = own_fields(self.mj_model, model_fields)
         carried = _where_fields(done, own, data.model_fields)
         init = _ffi.Program(_INIT.calls, (*_INIT.inputs, *own))

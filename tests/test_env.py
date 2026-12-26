@@ -249,6 +249,37 @@ def test_init_writes_mocap_poses_before_the_forward_pass(backend):
     assert int(rest.ncon) == 0
 
 
+#: A hinge driven by an actuator whose force follows its activation, a low-pass filter.
+FILTER_XML = """
+<mujoco>
+  <worldbody>
+    <body>
+      <joint name="hinge" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <general joint="hinge" dyntype="filter" dynprm="0.1" gainprm="2" ctrllimited="true"
+      ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>
+"""
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_init_writes_activations_before_the_forward_pass(backend):
+    phys = backend(structs.MjModel.from_xml_string(FILTER_XML))
+    zeros = jnp.zeros(1)
+    data = phys.init(zeros, zeros, act=jnp.array([0.7]))
+    np.testing.assert_allclose(data.act, [0.7], atol=1e-7)
+    np.testing.assert_allclose(data.qfrc_actuator, [1.4], atol=1e-6)
+    rest = phys.init(zeros, zeros)
+    np.testing.assert_allclose(rest.act, [0.0])
+    np.testing.assert_allclose(rest.qfrc_actuator, [0.0])
+    with pytest.raises(AssertionError):
+        phys.init(zeros, zeros, act=jnp.zeros(2))
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_init_checks_mocap_shapes(backend):
     phys = backend(structs.MjModel.from_xml_string(SLAB_XML))

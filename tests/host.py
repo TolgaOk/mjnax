@@ -62,6 +62,7 @@ class HostMujoco(Mujoco):
         qpos: chex.Array,
         qvel: chex.Array,
         *,
+        act: chex.Array | None = None,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
         model_fields: Mapping[str, chex.Array] | None = None,
@@ -70,7 +71,9 @@ class HostMujoco(Mujoco):
         model fields of its own."""
         if model_fields:
             raise NotImplementedError("the host reference runs the model's own fields")
-        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values()
+        fresh = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        ).values()
         return self._on_host(self._world_init, 0, *(jnp.asarray(x) for x in fresh))
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
@@ -87,6 +90,7 @@ class HostMujoco(Mujoco):
         qpos: chex.Array,
         qvel: chex.Array,
         *,
+        act: chex.Array | None = None,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
         model_fields: Mapping[str, chex.Array] | None = None,
@@ -96,7 +100,9 @@ class HostMujoco(Mujoco):
             raise NotImplementedError("the host reference runs the model's own fields")
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         flag = jnp.asarray(done, jnp.result_type(float))
-        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values()
+        fresh = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        ).values()
         return self._on_host(
             self._world_step_or_init,
             nstep,
@@ -169,6 +175,7 @@ class HostMujoco(Mujoco):
         i: int,
         qpos: np.ndarray,
         qvel: np.ndarray,
+        act: np.ndarray,
         mocap_pos: np.ndarray,
         mocap_quat: np.ndarray,
         *,
@@ -178,6 +185,7 @@ class HostMujoco(Mujoco):
         functions.mj_resetData(self.mj_model, scratch)
         scratch.qpos[:] = qpos
         scratch.qvel[:] = qvel
+        scratch.act[:] = act
         scratch.mocap_pos[:] = mocap_pos
         scratch.mocap_quat[:] = mocap_quat
         functions.mj_forward(self.mj_model, scratch)
@@ -225,9 +233,9 @@ class HostMujoco(Mujoco):
         *fresh_and_state: np.ndarray,
         nstep: int,
     ) -> None:
-        """Init world ``i`` at its start, the first four arrays, if ``done``, else step it
+        """Init world ``i`` at its start, the first five arrays, if ``done``, else step it
         from the state, the rest."""
-        fresh, state = fresh_and_state[:4], fresh_and_state[4:]
+        fresh, state = fresh_and_state[:5], fresh_and_state[5:]
         if done:
             self._world_init(scratch, out, i, *fresh, nstep=nstep)
         else:
