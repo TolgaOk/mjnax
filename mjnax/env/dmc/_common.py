@@ -12,6 +12,8 @@ from xml.etree import ElementTree
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import numpy as np
+from mujoco import _constants as constants
 from mujoco import _enums as enums
 from mujoco import _specs as specs
 from mujoco import _structs as structs
@@ -43,7 +45,10 @@ def assets() -> dict[str, bytes]:
 
 
 def compile_xml(
-    xml: str, mocap: str | None = None, edit: Callable[[specs.MjSpec], None] | None = None
+    xml: str,
+    mocap: tuple[str, ...] = (),
+    edit: Callable[[specs.MjSpec], None] | None = None,
+    make: Callable[[ElementTree.Element], None] | None = None,
 ) -> structs.MjModel:
     """Compile one of dm_control's model files with the shared includes.
 
@@ -52,17 +57,26 @@ def compile_xml(
 
     Args:
         xml: Name of the model file.
-        mocap: Name of a world geom or site that dm_control moves each episode by writing
-            the model. It is moved into a mocap body of that name, appended to the world, so
-            that each world carries its position in ``mocap_pos``; a geom there weighs
-            nothing. Where dm_control reads the element's world position, the tasks read
-            ``mocap_pos``, which holds the same numbers.
+        mocap: Names of world bodies, geoms, or sites that dm_control moves each episode by
+            writing the model, so that each world carries their poses in ``mocap_pos`` and
+            ``mocap_quat``. A body becomes a mocap body in place; a geom or site moves into a
+            mocap body of its name appended to the world, where a geom weighs nothing. Where
+            dm_control reads the element's world position, the tasks read ``mocap_pos``,
+            which holds the same numbers.
         edit: Change to the specification, for the constants that dm_control writes into the
             model each episode, which feed no quantity that compiling derives.
+        make: Change to the parsed model file, for the models that dm_control makes by
+            editing its files; it mirrors dm_control's edits element by element, and runs
+            after the target moves into its mocap body.
     """
     text = (ASSETS / xml).read_text()
-    if mocap is not None:
-        text = _into_mocap(text, mocap)
+    if make is not None or mocap:
+        root = ElementTree.fromstring(text)
+        for name in mocap:
+            _into_mocap(root, name)
+        if make is not None:
+            make(root)
+        text = ElementTree.tostring(root, encoding="unicode")
     spec = specs.MjSpec.from_string(text, assets())
     spec.option.enableflags &= ~int(enums.mjtEnableBit.mjENBL_ENERGY)
     if edit is not None:
@@ -70,21 +84,25 @@ def compile_xml(
     return physics.compile_model(spec)
 
 
-def _into_mocap(text: str, name: str) -> str:
-    """Model text with the world geom or site ``name`` moved into a mocap body of that name.
+def _into_mocap(root: ElementTree.Element, name: str) -> None:
+    """Make the world body ``name`` a mocap body, or move the world geom or site ``name``
+    into a mocap body of that name.
 
     Raises:
-        ValueError: If the world has no geom or site of that name.
+        ValueError: If the world has no body, geom, or site of that name.
     """
-    root = ElementTree.fromstring(text)
     world = root.find("worldbody")
+    kinds = ("body", "geom", "site")
     found = (
         None
         if world is None
-        else next((e for e in world if e.tag in ("geom", "site") and e.get("name") == name), None)
+        else next((e for e in world if e.tag in kinds and e.get("name") == name), None)
     )
     if world is None or found is None:
-        raise ValueError(f"the world has no geom or site named {name!r}")
+        raise ValueError(f"the world has no body, geom, or site named {name!r}")
+    if found.tag == "body":
+        found.set("mocap", "true")
+        return
     world.remove(found)
     body = ElementTree.SubElement(world, "body", name=name, pos=found.get("pos", "0 0 0"))
     body.set("mocap", "true")
@@ -92,7 +110,6 @@ def _into_mocap(text: str, name: str) -> str:
     if found.tag == "geom":
         found.set("mass", "0")
     body.append(found)
-    return ElementTree.tostring(root, encoding="unicode")
 
 
 def norm(x: jax.Array) -> jax.Array:
@@ -117,15 +134,22 @@ def frame_skip(task: Any) -> int:
 
 
 def build(task: Any) -> DmcEnv:
-    """Compose a task with its backend, deriving the observation shape from a reset."""
+    """Compose a task with its backend, deriving the observation shape from a reset.
+
+    As in dm_control, an actuator without a control range takes actions within MuJoCo's
+    largest value, ``mjMAXVAL``.
+    """
     phys = task.backend(task.mj_model, step1=True)
     obs = jax.eval_shape(lambda: task.obs(task.reset(jrd.key(0), phys)))
-    ctrlrange = task.mj_model.actuator_ctrlrange
+    limited = task.mj_model.actuator_ctrllimited.astype(bool)[:, None]
+    bounds = np.where(
+        limited, task.mj_model.actuator_ctrlrange, [-constants.mjMAXVAL, constants.mjMAXVAL]
+    )
     dt = task.mj_model.opt.timestep * task.frame_skip
     spec = Spec(
         name=task.name,
         obs=Box(shape=obs.shape),
-        act=Box(shape=(task.mj_model.nu,), low=ctrlrange[:, 0].copy(), high=ctrlrange[:, 1].copy()),
+        act=Box(shape=(task.mj_model.nu,), low=bounds[:, 0].copy(), high=bounds[:, 1].copy()),
         dt=dt,
         max_eps_len=None if math.isinf(task.time_limit) else math.ceil(task.time_limit / dt),
     )

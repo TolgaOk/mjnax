@@ -42,7 +42,9 @@ def rollout(
     data = env.physics.data
     spec = env.action_spec()
     draws = -(-steps // hold)
-    acts = np.random.default_rng(seed).uniform(spec.minimum, spec.maximum, (draws, *spec.shape))
+    # Within [-1, 1] where the actions are unbounded, as LQR's are; every other task's are.
+    low, high = np.maximum(spec.minimum, -1), np.minimum(spec.maximum, 1)
+    acts = np.random.default_rng(seed).uniform(low, high, (draws, *spec.shape))
     acts = np.repeat(acts, hold, axis=0)[:steps]
     out: dict[str, np.ndarray] = {
         "qpos": data.qpos.copy(),
@@ -72,13 +74,14 @@ def rollout(
 
 
 def _target(physics: object) -> np.ndarray:
-    """World position of the world geom or site named "target" that tasks move each
+    """World position of the world body, geom, or site named "target" that tasks move each
     episode, or zeros if there is none."""
     from mujoco import _enums as enums
     from mujoco import _functions as functions
 
     model = physics.model  # ty: ignore[unresolved-attribute]
     kinds = (
+        (enums.mjtObj.mjOBJ_BODY, model.body_pos, model.body_parentid),
         (enums.mjtObj.mjOBJ_GEOM, model.geom_pos, model.geom_bodyid),
         (enums.mjtObj.mjOBJ_SITE, model.site_pos, model.site_bodyid),
     )
@@ -104,3 +107,23 @@ def resets(domain: str, task: str, count: int) -> np.ndarray:
         env.reset()
         states.append(np.concatenate([env.physics.data.qpos, env.physics.data.qvel]))
     return np.asarray(states)
+
+
+def model(domain: str, task: str) -> bytes:
+    """dm_control's model as ``mj_saveModel`` writes it, without the energy flag that the
+    ports clear, made with seed 0 where its making draws."""
+    from dm_control import suite
+    from mujoco import _enums as enums
+
+    mj_model = suite.load(domain, task, task_kwargs={"random": 0}).physics.model.ptr
+    mj_model.opt.enableflags &= ~int(enums.mjtEnableBit.mjENBL_ENERGY)
+    return saved(mj_model)
+
+
+def saved(mj_model: object) -> bytes:
+    """``mj_model`` as ``mj_saveModel`` writes it."""
+    from mujoco import _functions as functions
+
+    buffer = np.zeros(functions.mj_sizeModel(mj_model), np.uint8)
+    functions.mj_saveModel(mj_model, None, buffer)
+    return buffer.tobytes()

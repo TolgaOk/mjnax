@@ -73,7 +73,7 @@ class FishUpright:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """dm_control's model."""
-        return _common.compile_xml("fish.xml", mocap="target")
+        return _common.compile_xml("fish.xml", mocap=("target",))
 
     @property
     def frame_skip(self) -> int:
@@ -123,7 +123,7 @@ class FishSwim:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """dm_control's model, with the target in a mocap body."""
-        return _common.compile_xml("fish.xml", mocap="target")
+        return _common.compile_xml("fish.xml", mocap=("target",))
 
     @property
     def frame_skip(self) -> int:

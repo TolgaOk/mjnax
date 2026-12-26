@@ -47,7 +47,7 @@ class ReacherEasy:
     def mj_model(self) -> structs.MjModel:
         """dm_control's model, with the target in a mocap body and of the task's size."""
         return _common.compile_xml(
-            "reacher.xml", mocap="target", edit=functools.partial(_target_size, size=0.05)
+            "reacher.xml", mocap=("target",), edit=functools.partial(_target_size, size=0.05)
         )
 
     @property
@@ -110,7 +110,7 @@ class ReacherHard:
     def mj_model(self) -> structs.MjModel:
         """dm_control's model, with the target in a mocap body and of the task's size."""
         return _common.compile_xml(
-            "reacher.xml", mocap="target", edit=functools.partial(_target_size, size=0.015)
+            "reacher.xml", mocap=("target",), edit=functools.partial(_target_size, size=0.015)
         )
 
     @property

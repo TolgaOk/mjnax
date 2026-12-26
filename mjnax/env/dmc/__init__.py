@@ -26,15 +26,20 @@ from mjnax.env.dmc.cartpole import (
     CartpoleBalanceSparse,
     CartpoleSwingup,
     CartpoleSwingupSparse,
+    CartpoleThreePoles,
+    CartpoleTwoPoles,
 )
 from mjnax.env.dmc.cheetah import CheetahRun
 from mjnax.env.dmc.finger import FingerSpin, FingerTurnEasy, FingerTurnHard
 from mjnax.env.dmc.fish import FishSwim, FishUpright
 from mjnax.env.dmc.hopper import HopperHop, HopperStand
 from mjnax.env.dmc.humanoid import HumanoidRun, HumanoidRunPureState, HumanoidStand, HumanoidWalk
+from mjnax.env.dmc.lqr import Lqr21, Lqr62
 from mjnax.env.dmc.pendulum import PendulumSwingup
 from mjnax.env.dmc.point_mass import PointMassEasy
 from mjnax.env.dmc.reacher import ReacherEasy, ReacherHard
+from mjnax.env.dmc.stacker import StackerStack2, StackerStack4
+from mjnax.env.dmc.swimmer import Swimmer6, Swimmer15
 from mjnax.env.dmc.walker import WalkerRun, WalkerStand, WalkerWalk
 
 RECIPES = (
@@ -45,6 +50,8 @@ RECIPES = (
     CartpoleBalanceSparse(),
     CartpoleSwingup(),
     CartpoleSwingupSparse(),
+    CartpoleTwoPoles(),
+    CartpoleThreePoles(),
     CheetahRun(),
     FingerSpin(),
     FingerTurnEasy(),
@@ -57,10 +64,16 @@ RECIPES = (
     HumanoidWalk(),
     HumanoidRun(),
     HumanoidRunPureState(),
+    Lqr21(),
+    Lqr62(),
     PendulumSwingup(),
     PointMassEasy(),
     ReacherEasy(),
     ReacherHard(),
+    StackerStack2(),
+    StackerStack4(),
+    Swimmer6(),
+    Swimmer15(),
     WalkerStand(),
     WalkerWalk(),
     WalkerRun(),

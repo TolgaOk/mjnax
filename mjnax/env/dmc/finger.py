@@ -96,7 +96,7 @@ class FingerSpin:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """dm_control's model, with the hinge damping that Spin sets each episode."""
-        return _common.compile_xml("finger.xml", mocap="target", edit=_spin_damping)
+        return _common.compile_xml("finger.xml", mocap=("target",), edit=_spin_damping)
 
     @property
     def frame_skip(self) -> int:
@@ -149,7 +149,7 @@ class FingerTurnEasy:
     def mj_model(self) -> structs.MjModel:
         """dm_control's model, with the target in a mocap body and of the task's size."""
         return _common.compile_xml(
-            "finger.xml", mocap="target", edit=functools.partial(_target_size, size=0.07)
+            "finger.xml", mocap=("target",), edit=functools.partial(_target_size, size=0.07)
         )
 
     @property
@@ -204,7 +204,7 @@ class FingerTurnHard:
     def mj_model(self) -> structs.MjModel:
         """dm_control's model, with the target in a mocap body and of the task's size."""
         return _common.compile_xml(
-            "finger.xml", mocap="target", edit=functools.partial(_target_size, size=0.03)
+            "finger.xml", mocap=("target",), edit=functools.partial(_target_size, size=0.03)
         )
 
     @property

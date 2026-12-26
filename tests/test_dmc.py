@@ -14,7 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from dmc_reference import resets, rollout
+from dmc_reference import model, resets, rollout, saved
 
 import mjnax.env
 from mjnax.env import dmc, physics
@@ -28,6 +28,8 @@ SUITE = {
     "dmc/CartpoleBalanceSparse": ("cartpole", "balance_sparse"),
     "dmc/CartpoleSwingup": ("cartpole", "swingup"),
     "dmc/CartpoleSwingupSparse": ("cartpole", "swingup_sparse"),
+    "dmc/CartpoleTwoPoles": ("cartpole", "two_poles"),
+    "dmc/CartpoleThreePoles": ("cartpole", "three_poles"),
     "dmc/CheetahRun": ("cheetah", "run"),
     "dmc/FingerSpin": ("finger", "spin"),
     "dmc/FingerTurnEasy": ("finger", "turn_easy"),
@@ -40,18 +42,25 @@ SUITE = {
     "dmc/HumanoidWalk": ("humanoid", "walk"),
     "dmc/HumanoidRun": ("humanoid", "run"),
     "dmc/HumanoidRunPureState": ("humanoid", "run_pure_state"),
+    "dmc/Lqr21": ("lqr", "lqr_2_1"),
+    "dmc/Lqr62": ("lqr", "lqr_6_2"),
     "dmc/PendulumSwingup": ("pendulum", "swingup"),
     "dmc/PointMassEasy": ("point_mass", "easy"),
     "dmc/ReacherEasy": ("reacher", "easy"),
     "dmc/ReacherHard": ("reacher", "hard"),
+    "dmc/StackerStack2": ("stacker", "stack_2"),
+    "dmc/StackerStack4": ("stacker", "stack_4"),
+    "dmc/Swimmer6": ("swimmer", "swimmer6"),
+    "dmc/Swimmer15": ("swimmer", "swimmer15"),
     "dmc/WalkerStand": ("walker", "stand"),
     "dmc/WalkerWalk": ("walker", "walk"),
     "dmc/WalkerRun": ("walker", "run"),
 }
 #: Observation entries that dm_control computes with numpy outside MuJoCo: ``log1p`` of
-#: touch sensors, dot products, and norms. numpy calls the platform's C library and BLAS,
-#: whose last bits differ between platforms, and the ports call XLA; these entries match
-#: within ``NUMPY_TOLERANCE``, every other entry and the state bit for bit.
+#: touch sensors, sines and cosines of angles, dot products, and norms. numpy calls the
+#: platform's C library and BLAS, whose last bits differ between platforms, and the ports
+#: call XLA; these entries match within ``NUMPY_TOLERANCE``, every other entry and the
+#: state bit for bit.
 NUMPY_MATH = {
     "dmc/FingerSpin": [7, 8],
     "dmc/FingerTurnEasy": [7, 8, 11],
@@ -62,9 +71,28 @@ NUMPY_MATH = {
     "dmc/HumanoidStand": list(range(22, 34)),
     "dmc/HumanoidWalk": list(range(22, 34)),
     "dmc/HumanoidRun": list(range(22, 34)),
+    "dmc/StackerStack2": [*range(16), *range(24, 29)],
+    "dmc/StackerStack4": [*range(16), *range(24, 29)],
+    "dmc/Swimmer6": [5, 6],
+    "dmc/Swimmer15": [14, 15],
 }
 #: Relative and absolute tolerance of those entries: a few units in the last place.
 NUMPY_TOLERANCE = 4 * float(np.finfo(np.float64).eps)
+#: Tasks that write their model each episode in dm_control, where the ports compile the
+#: written constants in and carry a moved target in a mocap body.
+WRITES_MODEL = {
+    "dmc/FingerSpin",
+    "dmc/FingerTurnEasy",
+    "dmc/FingerTurnHard",
+    "dmc/FishUpright",
+    "dmc/FishSwim",
+    "dmc/ReacherEasy",
+    "dmc/ReacherHard",
+    "dmc/StackerStack2",
+    "dmc/StackerStack4",
+    "dmc/Swimmer6",
+    "dmc/Swimmer15",
+}
 NAMES = [recipe.name for recipe in dmc.RECIPES]
 LONG = 10_000
 WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
@@ -91,7 +119,14 @@ def test_spec_matches_dm_control(name, reference):
     np.testing.assert_array_equal(act.low, ref["low"])
     np.testing.assert_array_equal(act.high, ref["high"])
     assert env.spec.dt == pytest.approx(float(ref["dt"]))
-    assert env.spec.max_eps_len == math.ceil(float(ref["limit"]))
+    limit = float(ref["limit"])
+    assert env.spec.max_eps_len == (None if math.isinf(limit) else math.ceil(limit))
+
+
+@pytest.mark.parametrize("name", [name for name in NAMES if name not in WRITES_MODEL])
+def test_model_matches_dm_control_byte_for_byte(name, reference):
+    mj_model = mjnax.env.registry.recipe(name).mj_model
+    assert saved(mj_model) == reference.submit(model, *SUITE[name]).result()
 
 
 def first_difference(ours: np.ndarray, theirs: np.ndarray) -> int | None:
