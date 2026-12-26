@@ -23,13 +23,19 @@ from mjnax.env.env import Box
 SUITE = {
     "dmc/AcrobotSwingup": ("acrobot", "swingup"),
     "dmc/AcrobotSwingupSparse": ("acrobot", "swingup_sparse"),
+    "dmc/BallInCupCatch": ("ball_in_cup", "catch"),
     "dmc/CartpoleBalance": ("cartpole", "balance"),
     "dmc/CartpoleBalanceSparse": ("cartpole", "balance_sparse"),
     "dmc/CartpoleSwingup": ("cartpole", "swingup"),
     "dmc/CartpoleSwingupSparse": ("cartpole", "swingup_sparse"),
     "dmc/CheetahRun": ("cheetah", "run"),
+    "dmc/FingerSpin": ("finger", "spin"),
     "dmc/HopperStand": ("hopper", "stand"),
     "dmc/HopperHop": ("hopper", "hop"),
+    "dmc/HumanoidStand": ("humanoid", "stand"),
+    "dmc/HumanoidWalk": ("humanoid", "walk"),
+    "dmc/HumanoidRun": ("humanoid", "run"),
+    "dmc/HumanoidRunPureState": ("humanoid", "run_pure_state"),
     "dmc/PendulumSwingup": ("pendulum", "swingup"),
     "dmc/PointMassEasy": ("point_mass", "easy"),
     "dmc/WalkerStand": ("walker", "stand"),
@@ -41,6 +47,7 @@ SUITE = {
 #: last bit, as numpy's own results do across platforms; these entries match within one
 #: unit in the last place, every other entry and the state bit for bit.
 LAST_BIT = {
+    "dmc/FingerSpin": slice(7, 9),
     "dmc/HopperStand": slice(13, 15),
     "dmc/HopperHop": slice(13, 15),
 }

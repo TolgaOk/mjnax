@@ -20,6 +20,7 @@ pose rather than of the drawn one, which is not reproduced.
 """
 
 from mjnax.env.dmc.acrobot import AcrobotSwingup, AcrobotSwingupSparse
+from mjnax.env.dmc.ball_in_cup import BallInCupCatch
 from mjnax.env.dmc.cartpole import (
     CartpoleBalance,
     CartpoleBalanceSparse,
@@ -27,7 +28,9 @@ from mjnax.env.dmc.cartpole import (
     CartpoleSwingupSparse,
 )
 from mjnax.env.dmc.cheetah import CheetahRun
+from mjnax.env.dmc.finger import FingerSpin
 from mjnax.env.dmc.hopper import HopperHop, HopperStand
+from mjnax.env.dmc.humanoid import HumanoidRun, HumanoidRunPureState, HumanoidStand, HumanoidWalk
 from mjnax.env.dmc.pendulum import PendulumSwingup
 from mjnax.env.dmc.point_mass import PointMassEasy
 from mjnax.env.dmc.walker import WalkerRun, WalkerStand, WalkerWalk
@@ -35,13 +38,19 @@ from mjnax.env.dmc.walker import WalkerRun, WalkerStand, WalkerWalk
 RECIPES = (
     AcrobotSwingup(),
     AcrobotSwingupSparse(),
+    BallInCupCatch(),
     CartpoleBalance(),
     CartpoleBalanceSparse(),
     CartpoleSwingup(),
     CartpoleSwingupSparse(),
     CheetahRun(),
+    FingerSpin(),
     HopperStand(),
     HopperHop(),
+    HumanoidStand(),
+    HumanoidWalk(),
+    HumanoidRun(),
+    HumanoidRunPureState(),
     PendulumSwingup(),
     PointMassEasy(),
     WalkerStand(),
