@@ -18,7 +18,7 @@ import numpy as np
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 
-from mjnax.env.physics import DERIVED, MATRICES, STATE, Data, Mujoco
+from mjnax.env.physics import DERIVED, MATRICES, STATE, Data, Mujoco, start
 
 
 def _device_to_bits(value: chex.Array, dtype: np.dtype) -> jax.Array:
@@ -56,9 +56,17 @@ class HostMujoco(Mujoco):
     Only for the installed MuJoCo, without an engine.
     """
 
-    def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[jax.Array]:
-        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
-        return self._on_host(self._world_init, 0, qpos, qvel)
+    def init(
+        self,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data[jax.Array]:
+        """Create forward-computed data at a start, as the backend's ``init`` does."""
+        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values()
+        return self._on_host(self._world_init, 0, *(jnp.asarray(x) for x in fresh))
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
@@ -73,12 +81,22 @@ class HostMujoco(Mujoco):
         done: jax.Array,
         qpos: chex.Array,
         qvel: chex.Array,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
     ) -> Data[jax.Array]:
-        """``init(qpos, qvel)`` if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``."""
+        """``init`` at the start if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``."""
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         flag = jnp.asarray(done, jnp.result_type(float))
+        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values()
         return self._on_host(
-            self._world_step_or_init, nstep, flag, qpos, qvel, *state, data.native, ctrl
+            self._world_step_or_init,
+            nstep,
+            flag,
+            *(jnp.asarray(x) for x in fresh),
+            *state,
+            data.native,
+            ctrl,
         )
 
     def _bit_shapes(self, dtype: np.dtype) -> Data[jax.ShapeDtypeStruct]:
@@ -143,13 +161,17 @@ class HostMujoco(Mujoco):
         i: int,
         qpos: np.ndarray,
         qvel: np.ndarray,
+        mocap_pos: np.ndarray,
+        mocap_quat: np.ndarray,
         *,
         nstep: int,
     ) -> None:
-        """Set the state, run ``mj_forward``, and export world ``i``."""
+        """Set the start, run ``mj_forward``, and export world ``i``."""
         functions.mj_resetData(self.mj_model, scratch)
         scratch.qpos[:] = qpos
         scratch.qvel[:] = qvel
+        scratch.mocap_pos[:] = mocap_pos
+        scratch.mocap_quat[:] = mocap_quat
         functions.mj_forward(self.mj_model, scratch)
         self._export(scratch, out, i)
 
@@ -192,14 +214,14 @@ class HostMujoco(Mujoco):
         out: dict[str, np.ndarray],
         i: int,
         done: np.ndarray,
-        start_qpos: np.ndarray,
-        start_qvel: np.ndarray,
-        *state: np.ndarray,
+        *fresh_and_state: np.ndarray,
         nstep: int,
     ) -> None:
-        """Init world ``i`` at its start if ``done``, else step it."""
+        """Init world ``i`` at its start, the first four arrays, if ``done``, else step it
+        from the state, the rest."""
+        fresh, state = fresh_and_state[:4], fresh_and_state[4:]
         if done:
-            self._world_init(scratch, out, i, start_qpos, start_qvel, nstep=nstep)
+            self._world_init(scratch, out, i, *fresh, nstep=nstep)
         else:
             self._world_step(scratch, out, i, *state, nstep=nstep)
 

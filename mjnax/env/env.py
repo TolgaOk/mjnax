@@ -25,7 +25,15 @@ class Physics[Data, Snapshot = Any](Protocol):
 
     @property
     def mj_model(self) -> structs.MjModel: ...
-    def init(self, qpos: chex.Array, qvel: chex.Array, /) -> Data: ...
+    def init(
+        self,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        /,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data: ...
     def step(self, data: Data, ctrl: chex.Array, nstep: int, /) -> Data: ...
     def replace(
         self,
@@ -55,6 +63,9 @@ class StepOrInit[Data](Protocol):
         qpos: chex.Array,
         qvel: chex.Array,
         /,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
     ) -> Data: ...
 
 
@@ -549,12 +560,26 @@ class _FusedPhysics:
         """The backend's attribute."""
         return getattr(self.physics, name)
 
-    def init(self, qpos: chex.Array, qvel: chex.Array) -> Any:
-        """Step the world, or init it at ``qpos`` and ``qvel`` if ``done``."""
+    def init(
+        self,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Any:
+        """Step the world, or init it at its start if ``done``."""
         if self.data is not None:
             raise _NotFused
         self.data = self.physics.step_or_init(
-            self.prev, self.ctrl, self.nstep, self.done, qpos, qvel
+            self.prev,
+            self.ctrl,
+            self.nstep,
+            self.done,
+            qpos,
+            qvel,
+            mocap_pos=mocap_pos,
+            mocap_quat=mocap_quat,
         )
         return self.data
 

@@ -55,6 +55,21 @@ MOCAP_XML = """
 </mujoco>
 """
 
+#: A ball over a slab carried by a mocap body, which collide.
+SLAB_XML = """
+<mujoco>
+  <worldbody>
+    <body name="slab" mocap="true" pos="0 0 -1">
+      <geom type="box" size="0.3 0.3 0.05"/>
+    </body>
+    <body name="ball" pos="0 0 0.5">
+      <freejoint/>
+      <geom type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+
 type Data = physics.Data[Any]
 type Named = dict[str, jax.Array]
 
@@ -171,6 +186,39 @@ def test_replace_writes_state_that_the_next_steps_keep(backend):
     assert np.isclose(float(moved.time), 5.0 + 2 * phys.mj_model.opt.timestep)
     np.testing.assert_allclose(moved.xanchor[0], [0.0, 0.0, 1.0], atol=1e-6)
     assert moved.geom_xmat.shape == (phys.mj_model.ngeom, 3, 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_init_writes_mocap_poses_before_the_forward_pass(backend):
+    mj_model = structs.MjModel.from_xml_string(SLAB_XML)
+    phys = backend(mj_model)
+    pos, quat = np.array([[0.0, 0.0, 0.42]]), np.array([[np.cos(0.1), np.sin(0.1), 0.0, 0.0]])
+    data = phys.init(
+        jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv), mocap_pos=pos, mocap_quat=quat
+    )
+    mj_data = structs.MjData(mj_model)
+    mj_data.mocap_pos[:], mj_data.mocap_quat[:] = pos, quat
+    functions.mj_forward(mj_model, mj_data)
+    assert mj_data.ncon > 0
+    assert int(data.ncon) == mj_data.ncon
+    for name in ("mocap_pos", "mocap_quat", "xpos", "xquat", "geom_xpos", "cfrc_ext"):
+        np.testing.assert_allclose(
+            getattr(data, name), getattr(mj_data, name), atol=1e-5, err_msg=name
+        )
+    rest = phys.init(jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv))
+    np.testing.assert_allclose(rest.mocap_pos, [[0.0, 0.0, -1.0]])
+    np.testing.assert_allclose(rest.mocap_quat, [[1.0, 0.0, 0.0, 0.0]])
+    assert int(rest.ncon) == 0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_init_checks_mocap_shapes(backend):
+    phys = backend(structs.MjModel.from_xml_string(SLAB_XML))
+    qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
+    with pytest.raises(AssertionError):
+        phys.init(qpos, qvel, mocap_pos=jnp.zeros((2, 3)))
+    with pytest.raises(AssertionError):
+        phys.init(qpos, qvel, mocap_quat=jnp.zeros(4))
 
 
 def test_mjx_matches_mujoco_in_float64():

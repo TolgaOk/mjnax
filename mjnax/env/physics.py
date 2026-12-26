@@ -488,6 +488,32 @@ def _step1_sensors(mj_model: structs.MjModel) -> np.ndarray:
     return np.repeat(stages, np.asarray(mj_model.sensor_dim))
 
 
+def start(
+    mj_model: structs.MjModel,
+    qpos: chex.Array,
+    qvel: chex.Array,
+    mocap_pos: chex.Array | None = None,
+    mocap_quat: chex.Array | None = None,
+) -> dict[str, chex.Array]:
+    """The state that ``init`` writes into reset data before ``mj_forward``.
+
+    A world starts at positions ``qpos: (nq,)`` and velocities ``qvel: (nv,)``, with its
+    mocap bodies at ``mocap_pos: (nmocap, 3)`` and ``mocap_quat: (nmocap, 4)``; each mocap
+    field not given takes its value after ``mj_resetData``, the bodies' poses in the model.
+    """
+    chex.assert_shape(qpos, (mj_model.nq,))
+    chex.assert_shape(qvel, (mj_model.nv,))
+    bodies = np.flatnonzero(mj_model.body_mocapid >= 0)
+    order = np.argsort(mj_model.body_mocapid[bodies])
+    if mocap_pos is None:
+        mocap_pos = np.array(mj_model.body_pos[bodies[order]]).reshape(mj_model.nmocap, 3)
+    if mocap_quat is None:
+        mocap_quat = np.array(mj_model.body_quat[bodies[order]]).reshape(mj_model.nmocap, 4)
+    chex.assert_shape(mocap_pos, (mj_model.nmocap, 3))
+    chex.assert_shape(mocap_quat, (mj_model.nmocap, 4))
+    return {"qpos": qpos, "qvel": qvel, "mocap_pos": mocap_pos, "mocap_quat": mocap_quat}
+
+
 def _without_collisions(mj_model: structs.MjModel) -> structs.MjModel:
     """``mj_model``, or a copy whose geoms collide with nothing if it disables contacts or
     the constraint solver, under which C MuJoCo skips collisions."""
@@ -542,16 +568,22 @@ class Mjx:
         with jax.ensure_compile_time_eval():
             return mjx.put_model(_without_collisions(self.mj_model), impl="jax")
 
-    def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[mjx.Data]:
-        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``.
+    def init(
+        self,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data[mjx.Data]:
+        """Create forward-computed data at a start; see :func:`start`.
 
         Copies the inputs, so that donating the result never deletes the caller's arrays.
         """
-        chex.assert_shape(qpos, (self.mj_model.nq,))
-        chex.assert_shape(qvel, (self.mj_model.nv,))
         native = mjx.make_data(self.model, impl="jax")
+        fields = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
         native = native.replace(
-            qpos=jnp.array(qpos, native.qpos.dtype), qvel=jnp.array(qvel, native.qvel.dtype)
+            **{name: jnp.array(value, native.qpos.dtype) for name, value in fields.items()}
         )
         return _mjx_view(mjx.forward(self.model, native))
 
@@ -666,16 +698,22 @@ class MjxWarp:
                 self.mj_model, impl="warp", naconmax=self.naconmax, njmax=self.njmax
             )
 
-    def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[mjx.Data]:
-        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``.
+    def init(
+        self,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data[mjx.Data]:
+        """Create forward-computed data at a start; see :func:`start`.
 
         Starts from a copy of the allocated buffers and of the inputs, so that donating
         the result never deletes them.
         """
-        chex.assert_shape(qpos, (self.mj_model.nq,))
-        chex.assert_shape(qvel, (self.mj_model.nv,))
+        fields = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
         native = jax.tree.map(jnp.copy, self._blank).replace(
-            qpos=jnp.array(qpos, jnp.float32), qvel=jnp.array(qvel, jnp.float32)
+            **{name: jnp.array(value, jnp.float32) for name, value in fields.items()}
         )
         return _mjx_view(mjx.forward(self.model, native))
 
@@ -787,7 +825,7 @@ class MjxWarp:
 
 
 #: Program of ``Mujoco.init``: set the state and compute every quantity from it.
-_INIT = _ffi.Program((("mj_forward", 1),), ("qpos", "qvel"))
+_INIT = _ffi.Program((("mj_forward", 1),), ("qpos", "qvel", "mocap_pos", "mocap_quat"))
 #: Fields that a step of ``Mujoco`` loads: the integration state that the outputs hold.
 _STEP_INPUTS = ("qpos", "qvel", "act", "time", "mocap_pos", "mocap_quat", "qacc_warmstart", "ctrl")
 
@@ -878,11 +916,18 @@ class Mujoco:
                 f"{', '.join(differ)} than the installed MuJoCo"
             )
 
-    def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[jax.Array]:
-        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
-        chex.assert_shape(qpos, (self.mj_model.nq,))
-        chex.assert_shape(qvel, (self.mj_model.nv,))
-        return self._call(_INIT, (qpos, qvel))
+    def init(
+        self,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+    ) -> Data[jax.Array]:
+        """Create forward-computed data at a start; see :func:`start`."""
+        return self._call(
+            _INIT, tuple(start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values())
+        )
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
@@ -912,17 +957,19 @@ class Mujoco:
         done: jax.Array,
         qpos: chex.Array,
         qvel: chex.Array,
+        *,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
     ) -> Data[jax.Array]:
-        """``init(qpos, qvel)`` if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``.
+        """``init`` at the start if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``.
 
         Runs only the branch taken, in one ffi call.
         """
         chex.assert_shape(done, ())
         chex.assert_shape(ctrl, (self.mj_model.nu,))
-        chex.assert_shape(qpos, (self.mj_model.nq,))
-        chex.assert_shape(qvel, (self.mj_model.nv,))
+        fresh = tuple(start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values())
         inputs = self._step_inputs(data, ctrl)
-        return self._call(self._stepping(nstep), inputs, (done, _INIT, (qpos, qvel)))
+        return self._call(self._stepping(nstep), inputs, (done, _INIT, fresh))
 
     def replace(
         self,
