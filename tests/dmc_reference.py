@@ -23,7 +23,8 @@ def rollout(
         time_limit: Episode duration in seconds, or ``None`` for the task's own.
 
     Returns:
-        The start's ``qpos``, ``qvel``, and solver ``warmstart``; the first observation
+        The start's ``qpos``, ``qvel``, solver ``warmstart``, and ``target`` position, if
+        the task moves a target in the world; the first observation
         ``obs0``; the actions ``act``, observations ``obs``, rewards ``rew``, discounts
         ``discount``, and states after each step (``qpos_t``, ``qvel_t``, ``act_t``,
         ``time_t``, ``warmstart_t``); the action bounds ``low`` and ``high``; the control
@@ -47,6 +48,7 @@ def rollout(
         "qpos": data.qpos.copy(),
         "qvel": data.qvel.copy(),
         "warmstart": data.qacc_warmstart.copy(),
+        "target": _target(env.physics),
         "obs0": first.observation["observations"].copy(),
         "act": acts,
         "low": np.asarray(spec.minimum, float),
@@ -67,6 +69,24 @@ def rollout(
         records["time_t"].append(data.time)
         records["warmstart_t"].append(data.qacc_warmstart.copy())
     return out | {name: np.asarray(values) for name, values in records.items()}
+
+
+def _target(physics: object) -> np.ndarray:
+    """World position of the world geom or site named "target" that tasks move each
+    episode, or zeros if there is none."""
+    from mujoco import _enums as enums
+    from mujoco import _functions as functions
+
+    model = physics.model  # ty: ignore[unresolved-attribute]
+    kinds = (
+        (enums.mjtObj.mjOBJ_GEOM, model.geom_pos, model.geom_bodyid),
+        (enums.mjtObj.mjOBJ_SITE, model.site_pos, model.site_bodyid),
+    )
+    for kind, positions, bodies in kinds:
+        index = functions.mj_name2id(model.ptr, kind, "target")
+        if index >= 0 and bodies[index] == 0:
+            return positions[index].copy()
+    return np.zeros(3)
 
 
 def resets(domain: str, task: str, count: int) -> np.ndarray:

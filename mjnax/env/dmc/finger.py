@@ -1,6 +1,7 @@
 """Finger: spin a hinged body with a finger, ported from ``dm_control.suite.finger``.
 
-Only ``spin`` is ported so far; ``turn_easy`` and ``turn_hard`` draw a target each episode."""
+In ``turn_easy`` and ``turn_hard``, dm_control moves the target site each episode by
+writing the model; here it sits in a mocap body."""
 
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
+import jax.random as jrd
+from mujoco import _specs as specs
 from mujoco import _structs as structs
 
 from mjnax.env import physics
@@ -21,9 +24,47 @@ from mjnax.env.env import Physics
 _SPIN_VELOCITY = 15.0
 
 
+def _spin_damping(spec: specs.MjSpec) -> None:
+    """The hinge damping that Spin sets each episode."""
+    spec.joint("hinge").damping[0] = 0.03
+
+
+def _target_size(spec: specs.MjSpec, size: float) -> None:
+    """The target radius that Turn sets each episode."""
+    spec.site("target").size[0] = size
+
+
 def _xz(mj_model: structs.MjModel, data: Data, name: str) -> jax.Array:
     """The x and z readings of a position sensor."""
     return _common.sensor(mj_model, data, name)[jnp.asarray([0, 2])]
+
+
+def _target_position(mj_model: structs.MjModel, data: Data) -> jax.Array:
+    """The target relative to the spinner in the x-z plane, as dm_control's target sensor
+    reads it: the target site's world position, which ``mocap_pos`` holds."""
+    return data.mocap_pos[0, jnp.asarray([0, 2])] - _xz(mj_model, data, "spinner")
+
+
+def _turn_obs(mj_model: structs.MjModel, data: Data) -> jax.Array:
+    """Spin's observation, the target's position, and the tip's distance to the target."""
+    tip = _xz(mj_model, data, "tip") - _xz(mj_model, data, "spinner")
+    target = _target_position(mj_model, data)
+    radius = mj_model.site_size[mj_model.site("target").id, 0]
+    distance = _common.norm(target - tip) - radius
+    return jnp.concatenate([_obs(mj_model, data), target, distance[None]])
+
+
+def _turn_reset(phys: Physics[Data], key: jax.Array) -> Data:
+    """The target at a random angle on the circle of the spinner's tip, and joint angles
+    drawn by dm_control's joint randomizer until nothing touches."""
+    mj_model = phys.mj_model
+    kt, kq = jrd.split(key)
+    data = _common.collision_free(phys, kq, lambda k: _common.limited_and_rotational(k, mj_model))
+    angle = jrd.uniform(kt, (), minval=-jnp.pi, maxval=jnp.pi)
+    hinge = data.xanchor[mj_model.joint("hinge").id]
+    radius = float(mj_model.geom_size[mj_model.geom("cap1").id].sum())
+    target = data.mocap_pos.at[0, 0].set(hinge[0] + radius * jnp.sin(angle))
+    return phys.replace(data, mocap_pos=target.at[0, 2].set(hinge[2] + radius * jnp.cos(angle)))
 
 
 def _obs(mj_model: structs.MjModel, data: Data) -> jax.Array:
@@ -55,9 +96,7 @@ class FingerSpin:
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """dm_control's model, with the hinge damping that Spin sets each episode."""
-        mj_model = _common.compile_xml("finger.xml")
-        mj_model.dof_damping[mj_model.joint("hinge").dofadr[0]] = 0.03
-        return mj_model
+        return _common.compile_xml("finger.xml", mocap="target", edit=_spin_damping)
 
     @property
     def frame_skip(self) -> int:
@@ -82,6 +121,116 @@ class FingerSpin:
         """One while the spinner turns faster than 15 in the negative direction."""
         hinge = _common.sensor(self.mj_model, next_data, "hinge_velocity")[0]
         return (hinge <= -_SPIN_VELOCITY).astype(hinge.dtype)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Never terminate."""
+        return jnp.bool_(False)
+
+
+@dataclasses.dataclass(frozen=True)
+class FingerTurnEasy:
+    """Turn a hinged body to a large target; ``dmc/FingerTurnEasy``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        time_limit: Episode duration in seconds.
+    """
+
+    name: ClassVar[str] = "dmc/FingerTurnEasy"
+    control_timestep: ClassVar[float | None] = 0.02
+    backend: Backend[Data] = physics.Mujoco
+    time_limit: float = 20
+
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """dm_control's model, with the target in a mocap body and of the task's size."""
+        return _common.compile_xml(
+            "finger.xml", mocap="target", edit=functools.partial(_target_size, size=0.07)
+        )
+
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _common.frame_skip(self)
+
+    def build(self) -> DmcEnv:
+        """Compose the task with its backend."""
+        return _common.build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """The target on the tip's circle and joint angles at which nothing touches."""
+        return _turn_reset(phys, key)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Spin's observation, the target's position, and the distance to it."""
+        return _turn_obs(self.mj_model, data)
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """One while the tip is inside the target."""
+        mj_model = self.mj_model
+        tip = _xz(mj_model, next_data, "tip") - _xz(mj_model, next_data, "spinner")
+        radius = mj_model.site_size[mj_model.site("target").id, 0]
+        distance = _common.norm(_target_position(mj_model, next_data) - tip) - radius
+        return (distance <= 0).astype(distance.dtype)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Never terminate."""
+        return jnp.bool_(False)
+
+
+@dataclasses.dataclass(frozen=True)
+class FingerTurnHard:
+    """Turn a hinged body to a small target; ``dmc/FingerTurnHard``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        time_limit: Episode duration in seconds.
+    """
+
+    name: ClassVar[str] = "dmc/FingerTurnHard"
+    control_timestep: ClassVar[float | None] = 0.02
+    backend: Backend[Data] = physics.Mujoco
+    time_limit: float = 20
+
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """dm_control's model, with the target in a mocap body and of the task's size."""
+        return _common.compile_xml(
+            "finger.xml", mocap="target", edit=functools.partial(_target_size, size=0.03)
+        )
+
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _common.frame_skip(self)
+
+    def build(self) -> DmcEnv:
+        """Compose the task with its backend."""
+        return _common.build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """The target on the tip's circle and joint angles at which nothing touches."""
+        return _turn_reset(phys, key)
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Spin's observation, the target's position, and the distance to it."""
+        return _turn_obs(self.mj_model, data)
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """One while the tip is inside the target."""
+        mj_model = self.mj_model
+        tip = _xz(mj_model, next_data, "tip") - _xz(mj_model, next_data, "spinner")
+        radius = mj_model.site_size[mj_model.site("target").id, 0]
+        distance = _common.norm(_target_position(mj_model, next_data) - tip) - radius
+        return (distance <= 0).astype(distance.dtype)
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""

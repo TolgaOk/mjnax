@@ -30,6 +30,10 @@ SUITE = {
     "dmc/CartpoleSwingupSparse": ("cartpole", "swingup_sparse"),
     "dmc/CheetahRun": ("cheetah", "run"),
     "dmc/FingerSpin": ("finger", "spin"),
+    "dmc/FingerTurnEasy": ("finger", "turn_easy"),
+    "dmc/FingerTurnHard": ("finger", "turn_hard"),
+    "dmc/FishUpright": ("fish", "upright"),
+    "dmc/FishSwim": ("fish", "swim"),
     "dmc/HopperStand": ("hopper", "stand"),
     "dmc/HopperHop": ("hopper", "hop"),
     "dmc/HumanoidStand": ("humanoid", "stand"),
@@ -38,19 +42,29 @@ SUITE = {
     "dmc/HumanoidRunPureState": ("humanoid", "run_pure_state"),
     "dmc/PendulumSwingup": ("pendulum", "swingup"),
     "dmc/PointMassEasy": ("point_mass", "easy"),
+    "dmc/ReacherEasy": ("reacher", "easy"),
+    "dmc/ReacherHard": ("reacher", "hard"),
     "dmc/WalkerStand": ("walker", "stand"),
     "dmc/WalkerWalk": ("walker", "walk"),
     "dmc/WalkerRun": ("walker", "run"),
 }
-#: Observation entries that dm_control computes with numpy's ``log1p`` of touch sensors.
-#: numpy calls the platform's C library and the ports call XLA, which may differ in the
-#: last bit, as numpy's own results do across platforms; these entries match within one
-#: unit in the last place, every other entry and the state bit for bit.
-LAST_BIT = {
-    "dmc/FingerSpin": slice(7, 9),
-    "dmc/HopperStand": slice(13, 15),
-    "dmc/HopperHop": slice(13, 15),
+#: Observation entries that dm_control computes with numpy outside MuJoCo: ``log1p`` of
+#: touch sensors, dot products, and norms. numpy calls the platform's C library and BLAS,
+#: whose last bits differ between platforms, and the ports call XLA; these entries match
+#: within ``NUMPY_TOLERANCE``, every other entry and the state bit for bit.
+NUMPY_MATH = {
+    "dmc/FingerSpin": [7, 8],
+    "dmc/FingerTurnEasy": [7, 8, 11],
+    "dmc/FingerTurnHard": [7, 8, 11],
+    "dmc/FishSwim": [8, 9, 10],
+    "dmc/HopperStand": [13, 14],
+    "dmc/HopperHop": [13, 14],
+    "dmc/HumanoidStand": list(range(22, 34)),
+    "dmc/HumanoidWalk": list(range(22, 34)),
+    "dmc/HumanoidRun": list(range(22, 34)),
 }
+#: Relative and absolute tolerance of those entries: a few units in the last place.
+NUMPY_TOLERANCE = 4 * float(np.finfo(np.float64).eps)
 NAMES = [recipe.name for recipe in dmc.RECIPES]
 LONG = 10_000
 WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
@@ -98,8 +112,16 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
     with jax.enable_x64(True):
         env = mjnax.env.make(name, time_limit=math.inf)
         data = env.physics.init(jnp.asarray(ref["qpos"]), jnp.asarray(ref["qvel"]))
+        if env.physics.mj_model.nmocap:
+            data = env.physics.replace(data, mocap_pos=jnp.asarray(ref["target"])[None])
         state = env.State(data=dataclasses.replace(data, native=jnp.asarray(ref["warmstart"])))
-        np.testing.assert_array_equal(env.obs(state), ref["obs0"])
+        first = np.asarray(env.obs(state))
+        exact = np.ones(first.shape[0], bool)
+        exact[NUMPY_MATH.get(name, [])] = False
+        np.testing.assert_array_equal(first[exact], ref["obs0"][exact])
+        np.testing.assert_allclose(
+            first[~exact], ref["obs0"][~exact], rtol=NUMPY_TOLERANCE, atol=NUMPY_TOLERANCE
+        )
         key = jax.random.key(0)
 
         def body(s: Any, act: jax.Array) -> tuple[Any, tuple[jax.Array, ...]]:
@@ -114,11 +136,11 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
     for label, ours in zip(names, states, strict=True):
         step = first_difference(ours, ref[label])
         assert step is None, f"{label} first differs at step {step} of {LONG}"
-    exact = np.ones(obs.shape[1], bool)
-    exact[LAST_BIT.get(name, slice(0, 0))] = False
     step = first_difference(obs[:, exact], ref["obs"][:, exact])
     assert step is None, f"the observation first differs at step {step} of {LONG}"
-    np.testing.assert_array_max_ulp(obs[:, ~exact], ref["obs"][:, ~exact], maxulp=1)
+    np.testing.assert_allclose(
+        obs[:, ~exact], ref["obs"][:, ~exact], rtol=NUMPY_TOLERANCE, atol=NUMPY_TOLERANCE
+    )
     np.testing.assert_allclose(rew, ref["rew"], rtol=1e-12, atol=1e-12)
 
 
@@ -130,7 +152,7 @@ def test_reset_distribution_matches_dm_control(name, reference):
     env = mjnax.env.make(name)
     keys = jax.random.split(jax.random.key(0), count)
     data = jax.jit(jax.vmap(lambda k: env.task.reset(k, env.physics)))(keys)
-    ours = np.concatenate([np.asarray(data.qpos), np.asarray(data.qvel)], axis=1)
+    ours = np.concatenate([np.asarray(data.qpos), np.asarray(data.qvel)], axis=1).astype(float)
     theirs = reference.submit(resets, *SUITE[name], count).result()
     scale = np.maximum(theirs.std(axis=0), 1e-12)
     np.testing.assert_allclose(

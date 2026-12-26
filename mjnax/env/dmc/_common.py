@@ -7,6 +7,7 @@ import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
+from xml.etree import ElementTree
 
 import jax
 import jax.numpy as jnp
@@ -41,15 +42,71 @@ def assets() -> dict[str, bytes]:
     }
 
 
-def compile_xml(xml: str) -> structs.MjModel:
+def compile_xml(
+    xml: str, mocap: str | None = None, edit: Callable[[specs.MjSpec], None] | None = None
+) -> structs.MjModel:
     """Compile one of dm_control's model files with the shared includes.
 
     Clears the energy flag that Cartpole sets, which MJX rejects; energy fills only
     ``mjData.energy``, which no task reads, and changes no other quantity.
+
+    Args:
+        xml: Name of the model file.
+        mocap: Name of a world geom or site that dm_control moves each episode by writing
+            the model. It is moved into a mocap body of that name, appended to the world, so
+            that each world carries its position in ``mocap_pos``; a geom there weighs
+            nothing. Where dm_control reads the element's world position, the tasks read
+            ``mocap_pos``, which holds the same numbers.
+        edit: Change to the specification, for the constants that dm_control writes into the
+            model each episode, which feed no quantity that compiling derives.
     """
-    spec = specs.MjSpec.from_string((ASSETS / xml).read_text(), assets())
+    text = (ASSETS / xml).read_text()
+    if mocap is not None:
+        text = _into_mocap(text, mocap)
+    spec = specs.MjSpec.from_string(text, assets())
     spec.option.enableflags &= ~int(enums.mjtEnableBit.mjENBL_ENERGY)
+    if edit is not None:
+        edit(spec)
     return physics.compile_model(spec)
+
+
+def _into_mocap(text: str, name: str) -> str:
+    """Model text with the world geom or site ``name`` moved into a mocap body of that name.
+
+    Raises:
+        ValueError: If the world has no geom or site of that name.
+    """
+    root = ElementTree.fromstring(text)
+    world = root.find("worldbody")
+    found = (
+        None
+        if world is None
+        else next((e for e in world if e.tag in ("geom", "site") and e.get("name") == name), None)
+    )
+    if world is None or found is None:
+        raise ValueError(f"the world has no geom or site named {name!r}")
+    world.remove(found)
+    body = ElementTree.SubElement(world, "body", name=name, pos=found.get("pos", "0 0 0"))
+    body.set("mocap", "true")
+    found.set("pos", "0 0 0")
+    if found.tag == "geom":
+        found.set("mass", "0")
+    body.append(found)
+    return ElementTree.tostring(root, encoding="unicode")
+
+
+def norm(x: jax.Array) -> jax.Array:
+    """Euclidean norm of a short vector as numpy's ``linalg.norm`` computes it.
+
+    numpy takes the root of ``dot(x, x)``, which sums the rounded squares left to right.
+    XLA would fuse a square and a sum into one multiply-add, rounding once instead of
+    twice, so the squares are kept apart by an optimization barrier.
+    """
+    squares = jax.lax.optimization_barrier(x * x)
+    total = squares[0]
+    for k in range(1, x.shape[0]):
+        total = total + squares[k]
+    return jnp.sqrt(total)
 
 
 def frame_skip(task: Any) -> int:
