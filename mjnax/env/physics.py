@@ -23,6 +23,7 @@ readings keep the values of the last physics step.
 
 from __future__ import annotations
 
+import copy as copy_module
 import dataclasses
 import functools
 import weakref
@@ -482,6 +483,18 @@ def _step1_sensors(mj_model: structs.MjModel) -> np.ndarray:
     return np.repeat(stages, np.asarray(mj_model.sensor_dim))
 
 
+def _without_collisions(mj_model: structs.MjModel) -> structs.MjModel:
+    """``mj_model``, or a copy whose geoms collide with nothing if it disables contacts or
+    the constraint solver, under which C MuJoCo skips collisions."""
+    off = int(enums.mjtDisableBit.mjDSBL_CONTACT) | int(enums.mjtDisableBit.mjDSBL_CONSTRAINT)
+    if not mj_model.opt.disableflags & off or mj_model.npair:
+        return mj_model
+    copy = copy_module.deepcopy(mj_model)
+    copy.geom_contype[:] = 0
+    copy.geom_conaffinity[:] = 0
+    return copy
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class Mjx:
     """Step MJX with its JAX implementation.
@@ -515,9 +528,14 @@ class Mjx:
 
     @functools.cached_property
     def model(self) -> mjx.Model:
-        """Device model, built eagerly even when first accessed inside a trace."""
+        """Device model, built eagerly even when first accessed inside a trace.
+
+        A model that disables contacts or the constraint solver collides nothing in C
+        MuJoCo, so MJX gets a copy whose geoms collide with nothing: MJX checks every
+        colliding pair of geoms whatever the flags, and its JAX implementation lacks some.
+        """
         with jax.ensure_compile_time_eval():
-            return mjx.put_model(self.mj_model, impl="jax")
+            return mjx.put_model(_without_collisions(self.mj_model), impl="jax")
 
     def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[mjx.Data]:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``.
