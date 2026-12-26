@@ -757,7 +757,9 @@ class Mujoco:
 
     Raises:
         ValueError: If the engine compiles a constant that tasks read differently, or
-            already steps with another solver.
+            already steps with another solver. When tracing a step if the model has state
+            that the ffi library does not carry between calls: plugin state, delay
+            history, plastic state, sleep, or IPC.
         RuntimeError: When tracing a step if the ffi library cannot run: it is not
             built, or a user callback or handler is set in MuJoCo. When lowering for a
             platform other than the CPU.

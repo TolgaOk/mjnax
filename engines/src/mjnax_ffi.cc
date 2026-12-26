@@ -7,14 +7,16 @@
 // functions, and stores every field. A process-wide pool of native threads runs the
 // worlds, each on its own mjData, and writes straight into XLA buffers.
 //
-// Each thread's mjData last held another world, so three rules make a world's outputs
+// Each thread's mjData last held another world, so four rules make a world's outputs
 // depend on its inputs and program alone, as if it ran on a fresh mjData:
 //   1. A program loads only state fields (see kFields).
 //   2. A program calls a function only after computing the stage it needs (see
 //      MJNAX_FUNCTIONS), and every call runs at least once.
 //   3. The reset gives every field that a program neither loads nor computes its value in
 //      a reset world (see Reset).
-// Decode checks rules 1 and 2.
+//   4. A model whose state outside the loaded fields changes as it steps is refused,
+//      since every call would drop that state (see Unsupported).
+// Decode checks rules 1 and 2, mjnax_acquire rule 4.
 
 #include <mujoco/mujoco.h>
 
@@ -266,6 +268,42 @@ std::string Decode(const int64_t* calls, size_t ncalls, const int64_t* fields, s
   return "";
 }
 
+// Model sizes that some releases lack, zero there.
+#define MJNAX_SIZE(name)                                                           \
+  template <typename M>                                                            \
+  auto Size_##name(const M* m, int) -> decltype(static_cast<int64_t>(m->name)) {  \
+    return static_cast<int64_t>(m->name);                                          \
+  }                                                                                \
+  template <typename M>                                                            \
+  int64_t Size_##name(const M*, long) {                                            \
+    return 0;                                                                      \
+  }
+MJNAX_SIZE(npluginstate)
+MJNAX_SIZE(nhistory)
+MJNAX_SIZE(nplastic)
+#undef MJNAX_SIZE
+
+// Why programs cannot run ``m`` exactly (rule 4), or "". A call resets every world and loads
+// only its state fields, so any other state that changes as the model steps would be lost
+// between calls: plugin state, the history of delays, and plastic state, which are in the
+// integration state, and sleep and IPC, which keep theirs outside it.
+std::string Unsupported(const mjModel* m) {
+  std::string parts;
+  auto add = [&](const char* part) {
+    if (!parts.empty()) parts += ", ";
+    parts += part;
+  };
+  if (Size_npluginstate(m, 0) > 0) add("plugin state");
+  if (Size_nhistory(m, 0) > 0) add("delay history");
+  if (Size_nplastic(m, 0) > 0) add("plastic state");
+#if MJNAX_HAS_SLEEP
+  if (m->opt.enableflags & mjENBL_SLEEP) add("sleep");
+  if (m->opt.enableflags & mjENBL_IPC) add("IPC");
+#endif
+  if (parts.empty()) return parts;
+  return "mjnax: the model has state that programs do not carry between calls: " + parts;
+}
+
 // ------------------------------------------------------------------ context
 
 struct Context {
@@ -274,8 +312,7 @@ struct Context {
   int64_t owners = 0;
   // Integration state of a reset mjData; restoring it resets a world exactly, since every
   // other mjData field is a function of it. Empty where that does not hold: on MuJoCo 2,
-  // which has no state functions, with plugins, which reset their own data, and with
-  // sleep or IPC, which keep bookkeeping outside it.
+  // which has no state functions, and with plugins, which reset their own data.
   std::vector<mjtNum> initial;
 
   ~Context() {
@@ -851,16 +888,19 @@ MJNAX_EXPORT int mjnax_pause() {
 
 MJNAX_EXPORT void mjnax_resume() { GetPool()->batch.unlock(); }
 
-// Add an owner of the context ``key``, copying ``model`` if it is new; returns 0, or 1
-// with the reason in ``error``, of ``size`` bytes.
+// Add an owner of the context ``key``, copying ``model`` if it is new; returns 0, else 2 if
+// programs cannot run the model exactly (rule 4) or 1 on another failure, with the reason in
+// ``error``, of ``size`` bytes.
 MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* model, char* error,
                                int64_t size) {
-  auto fail = [&](const std::string& reason) {
+  auto fail = [&](const std::string& reason, int status = 1) {
     if (size > 0) std::snprintf(error, static_cast<size_t>(size), "%s", reason.c_str());
-    return 1;
+    return status;
   };
   try {
     if (g_api == nullptr) return fail("mjnax: native library not initialized");
+    std::string unsupported = Unsupported(model);
+    if (!unsupported.empty()) return fail(unsupported, 2);
     Key key{static_cast<uint64_t>(key_hi), static_cast<uint64_t>(key_lo)};
     std::lock_guard<std::mutex> lock(*g_registry->mu);
     auto& slot = g_registry->contexts[key];
@@ -872,15 +912,8 @@ MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* mo
         return fail("mjnax: mj_copyModel failed");
       }
 #if MJNAX_HAS_STATE
-#if MJNAX_HAS_SLEEP
-      // Sleep and IPC keep bookkeeping outside the integration state.
-      bool full_reset = (ctx->model->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) != 0;
-#else
-      bool full_reset = false;
-#endif
       // Plugins reset their own data, which mj_resetData asks them to do.
-      full_reset = full_reset || ctx->model->nplugin > 0;
-      if (!full_reset) {
+      if (ctx->model->nplugin == 0) {
         mjData* d = g_api->make_data(ctx->model);
         if (d == nullptr) {
           g_registry->contexts.erase(key);

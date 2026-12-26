@@ -218,6 +218,22 @@ def test_every_world_steps_as_it_would_alone(version, tmp_path):
 BODY = '<worldbody><body><joint name="j" type="hinge"/><geom size=".1"/></body></worldbody>'
 
 
+@pytest.mark.parametrize(
+    ("xml", "match"),
+    [
+        (f'{BODY}<actuator><motor joint="j" delay="0.01" nsample="3"/></actuator>', "delay"),
+        (f'{BODY}<sensor><jointpos joint="j" delay="0.01" nsample="3"/></sensor>', "delay"),
+        (f'<option><flag sleep="enable"/></option>{BODY}', "sleep"),
+        (f'<option integrator="discrete"><flag ipc="enable"/></option>{BODY}', "IPC"),
+    ],
+)
+def test_a_model_with_state_the_programs_drop_is_refused(xml, match):
+    mj_model = structs.MjModel.from_xml_string(f"<mujoco>{xml}</mujoco>")
+    sim = physics.Mujoco(mj_model)
+    with pytest.raises(ValueError, match=f"do not carry between calls: .*{match}"):
+        sim.init(jnp.zeros(mj_model.nq), jnp.zeros(mj_model.nv))
+
+
 def test_a_plugin_that_keeps_its_state_in_act_steps_as_c_mujoco():
     """The PID plugin integrates its error into an activation, which steps carry."""
     plugin = (

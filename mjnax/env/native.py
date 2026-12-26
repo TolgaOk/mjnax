@@ -382,6 +382,8 @@ class Context:
             owner: Object whose lifetime bounds the context's, or ``None``.
 
         Raises:
+            ValueError: If the model has state that programs do not carry between calls:
+                plugin state, delay history, plastic state, sleep, or IPC.
             RuntimeError: If the library is not loaded or the model cannot be copied.
         """
         self.owner = None if owner is None else weakref.ref(owner)
@@ -410,7 +412,8 @@ class Context:
         error = ctypes.create_string_buffer(1024)
         status = lib.mjnax_acquire(*self.key, address, error, len(error))
         if status != 0:
-            raise RuntimeError(error.value.decode())
+            reason = error.value.decode()
+            raise (ValueError if status == 2 else RuntimeError)(reason)
         with _live_lock:
             _live.setdefault(self.key, weakref.WeakSet()).add(self)
         weakref.finalize(self, _release, lib, self.key)

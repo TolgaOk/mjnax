@@ -435,29 +435,6 @@ def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
         timer.value = None
 
 
-def test_a_world_after_one_that_fell_asleep_steps_exactly():
-    boxes = "".join(
-        f'<body pos="{i} 0 .1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
-        for i in range(3)
-    )
-    xml = (
-        '<mujoco><option><flag sleep="enable"/></option><worldbody>'
-        f'{boxes}<geom type="plane" size="5 5 .1"/></worldbody></mujoco>'
-    )
-    model = structs.MjModel.from_xml_string(xml)
-    qpos = jnp.asarray(model.qpos0)
-    moving = jnp.zeros(model.nv).at[2::6].set(1.0)
-
-    def run(p):
-        rest = p.step(p.init(qpos, jnp.zeros(model.nv)), jnp.zeros(0), 300)
-        return rest, p.step(p.init(qpos, moving), jnp.zeros(0), 100)
-
-    sim = physics.Mujoco(model)
-    native = run(sim)
-    python = run(host(sim))
-    assert_bits_equal(native, python)
-
-
 DAMPED = (
     '<mujoco><option gravity="0 0 0"/><worldbody><body><joint type="hinge" damping=".5"/>'
     '<geom type="capsule" size=".05" fromto="0 0 0 0 0 1"/></body></worldbody></mujoco>'
