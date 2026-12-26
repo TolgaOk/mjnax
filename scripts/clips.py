@@ -406,6 +406,41 @@ class GymnasiumHumanoidStandup(Clip):
 
 
 @dataclasses.dataclass(frozen=True)
+class DmcCartpoleSwingup(Clip):
+    """DeepMind Control Suite CartpoleSwingup under random actions."""
+
+    name: str = "dmc_CartpoleSwingup"
+    env: str = "dmc/CartpoleSwingup"
+    motion: Random = Random(seed=0)
+    view: Orbit = Orbit("cart", distance=4.0, azimuth=90.0, elevation=-8.0)
+    label: str = "DMC/CartpoleSwingup"
+
+
+@dataclasses.dataclass(frozen=True)
+class DmcCheetahRun(Clip):
+    """DeepMind Control Suite CheetahRun under random actions."""
+
+    name: str = "dmc_CheetahRun"
+    env: str = "dmc/CheetahRun"
+    motion: Random = Random(seed=0)
+    view: Orbit = Orbit("torso", distance=3.2, azimuth=90.0, elevation=-15.0)
+    label: str = "DMC/CheetahRun"
+    lanes: float = 0.6
+
+
+@dataclasses.dataclass(frozen=True)
+class DmcWalkerWalk(Clip):
+    """DeepMind Control Suite WalkerWalk under random actions."""
+
+    name: str = "dmc_WalkerWalk"
+    env: str = "dmc/WalkerWalk"
+    motion: Random = Random(seed=0)
+    view: Orbit = Orbit("torso", distance=3.2, azimuth=90.0, elevation=-12.0)
+    label: str = "DMC/WalkerWalk"
+    lanes: float = 0.6
+
+
+@dataclasses.dataclass(frozen=True)
 class All:
     """Every clip.
 
