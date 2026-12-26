@@ -35,6 +35,12 @@ from mjnax.env.dmc.fish import FishSwim, FishUpright
 from mjnax.env.dmc.hopper import HopperHop, HopperStand
 from mjnax.env.dmc.humanoid import HumanoidRun, HumanoidRunPureState, HumanoidStand, HumanoidWalk
 from mjnax.env.dmc.lqr import Lqr21, Lqr62
+from mjnax.env.dmc.manipulator import (
+    ManipulatorBringBall,
+    ManipulatorBringPeg,
+    ManipulatorInsertBall,
+    ManipulatorInsertPeg,
+)
 from mjnax.env.dmc.pendulum import PendulumSwingup
 from mjnax.env.dmc.point_mass import PointMassEasy
 from mjnax.env.dmc.reacher import ReacherEasy, ReacherHard
@@ -66,6 +72,10 @@ RECIPES = (
     HumanoidRunPureState(),
     Lqr21(),
     Lqr62(),
+    ManipulatorBringBall(),
+    ManipulatorBringPeg(),
+    ManipulatorInsertBall(),
+    ManipulatorInsertPeg(),
     PendulumSwingup(),
     PointMassEasy(),
     ReacherEasy(),
