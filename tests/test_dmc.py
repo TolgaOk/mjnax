@@ -21,14 +21,28 @@ from mjnax.env import dmc, physics
 from mjnax.env.env import Box
 
 SUITE = {
+    "dmc/AcrobotSwingup": ("acrobot", "swingup"),
+    "dmc/AcrobotSwingupSparse": ("acrobot", "swingup_sparse"),
     "dmc/CartpoleBalance": ("cartpole", "balance"),
     "dmc/CartpoleBalanceSparse": ("cartpole", "balance_sparse"),
     "dmc/CartpoleSwingup": ("cartpole", "swingup"),
     "dmc/CartpoleSwingupSparse": ("cartpole", "swingup_sparse"),
     "dmc/CheetahRun": ("cheetah", "run"),
+    "dmc/HopperStand": ("hopper", "stand"),
+    "dmc/HopperHop": ("hopper", "hop"),
+    "dmc/PendulumSwingup": ("pendulum", "swingup"),
+    "dmc/PointMassEasy": ("point_mass", "easy"),
     "dmc/WalkerStand": ("walker", "stand"),
     "dmc/WalkerWalk": ("walker", "walk"),
     "dmc/WalkerRun": ("walker", "run"),
+}
+#: Observation entries that dm_control computes with numpy's ``log1p`` of touch sensors.
+#: numpy calls the platform's C library and the ports call XLA, which may differ in the
+#: last bit, as numpy's own results do across platforms; these entries match within one
+#: unit in the last place, every other entry and the state bit for bit.
+LAST_BIT = {
+    "dmc/HopperStand": slice(13, 15),
+    "dmc/HopperHop": slice(13, 15),
 }
 NAMES = [recipe.name for recipe in dmc.RECIPES]
 LONG = 10_000
@@ -93,8 +107,11 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
     for label, ours in zip(names, states, strict=True):
         step = first_difference(ours, ref[label])
         assert step is None, f"{label} first differs at step {step} of {LONG}"
-    step = first_difference(obs, ref["obs"])
+    exact = np.ones(obs.shape[1], bool)
+    exact[LAST_BIT.get(name, slice(0, 0))] = False
+    step = first_difference(obs[:, exact], ref["obs"][:, exact])
     assert step is None, f"the observation first differs at step {step} of {LONG}"
+    np.testing.assert_array_max_ulp(obs[:, ~exact], ref["obs"][:, ~exact], maxulp=1)
     np.testing.assert_allclose(rew, ref["rew"], rtol=1e-12, atol=1e-12)
 
 

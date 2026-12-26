@@ -19,6 +19,7 @@ first settling step in dm_control reads the position-dependent quantities of the
 pose rather than of the drawn one, which is not reproduced.
 """
 
+from mjnax.env.dmc.acrobot import AcrobotSwingup, AcrobotSwingupSparse
 from mjnax.env.dmc.cartpole import (
     CartpoleBalance,
     CartpoleBalanceSparse,
@@ -26,14 +27,23 @@ from mjnax.env.dmc.cartpole import (
     CartpoleSwingupSparse,
 )
 from mjnax.env.dmc.cheetah import CheetahRun
+from mjnax.env.dmc.hopper import HopperHop, HopperStand
+from mjnax.env.dmc.pendulum import PendulumSwingup
+from mjnax.env.dmc.point_mass import PointMassEasy
 from mjnax.env.dmc.walker import WalkerRun, WalkerStand, WalkerWalk
 
 RECIPES = (
+    AcrobotSwingup(),
+    AcrobotSwingupSparse(),
     CartpoleBalance(),
     CartpoleBalanceSparse(),
     CartpoleSwingup(),
     CartpoleSwingupSparse(),
     CheetahRun(),
+    HopperStand(),
+    HopperHop(),
+    PendulumSwingup(),
+    PointMassEasy(),
     WalkerStand(),
     WalkerWalk(),
     WalkerRun(),
