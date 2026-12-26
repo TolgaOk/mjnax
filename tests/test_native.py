@@ -496,9 +496,13 @@ sim = physics.Mujoco(model)
 n = 64
 qpos, qvel = np.zeros((n, model.nq)), np.linspace(-1, 1, n * model.nv).reshape(n, model.nv)
 jax.block_until_ready(jax.jit(jax.vmap(sim.init))(jnp.asarray(qpos), jnp.asarray(qvel)))
-ctx = native.context(sim, model, False)
+ctx = native.context(sim, model)
 lib = native._loaded().lib
-lib.mjnax_run_batch.argtypes = [ctypes.c_int64] * 5 + [ctypes.c_void_p] * 2
+lib.mjnax_run_batch.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int64]
+lib.mjnax_run_batch.argtypes += [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64]
+lib.mjnax_run_batch.argtypes += [ctypes.c_void_p, ctypes.c_void_p]
+calls = np.array([ctx.functions.index("mj_forward"), 1], np.int64)
+fields = np.array([native.OUTPUTS.index("qpos"), native.OUTPUTS.index("qvel")], np.int64)
 data = structs.MjData(model)
 names = ["qacc_warmstart" if name == "native" else name for name in native.OUTPUTS]
 sizes = [1 if name == "time" else np.asarray(getattr(data, name)).size for name in names]
@@ -508,7 +512,8 @@ def run():
     outs = [np.zeros((n, size)) for size in sizes]
     ins = (ctypes.c_void_p * 2)(qpos.ctypes.data, qvel.ctypes.data)
     ptrs = (ctypes.c_void_p * len(outs))(*[out.ctypes.data for out in outs])
-    assert lib.mjnax_run_batch(*ctx.key, native.INIT, 0, n, ins, ptrs) == 0
+    program = (calls.ctypes.data, 2, fields.ctypes.data, 2)
+    assert lib.mjnax_run_batch(*ctx.key, *program, n, ins, ptrs) == 0
     return np.concatenate([out.ravel() for out in outs])
 
 

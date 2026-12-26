@@ -19,7 +19,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, final
 
@@ -634,6 +634,12 @@ class MjxWarp:
         return shared(two, three), shared(two._impl, three._impl)
 
 
+#: Program of ``Mujoco.init``: set the state and compute every quantity from it.
+_INIT = _ffi.Program((("mj_forward", 1),), ("qpos", "qvel"))
+#: Fields that a step of ``Mujoco`` loads: the integration state that the outputs hold.
+_STEP_INPUTS = ("qpos", "qvel", "act", "time", "mocap_pos", "mocap_quat", "qacc_warmstart", "ctrl")
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class Mujoco:
     """Step C MuJoCo on CPU through mjnax's ffi library.
@@ -716,13 +722,24 @@ class Mujoco:
         """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
-        return self._call(_ffi.INIT, 0, qpos, qvel)
+        return self._call(_INIT, (qpos, qvel))
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
+        return self._call(self._stepping(nstep), self._step_inputs(data, ctrl))
+
+    def _stepping(self, nstep: int) -> _ffi.Program:
+        """The program of a step: ``nstep`` calls of ``mj_step``, then contact forces if asked."""
+        calls = (("mj_step", nstep),)
+        if self.contact_forces:
+            calls += (("mj_rnePostConstraint", 1),)
+        return _ffi.Program(calls, _STEP_INPUTS)
+
+    def _step_inputs(self, data: Data[jax.Array], ctrl: chex.Array) -> tuple[chex.Array, ...]:
+        """Arrays of the fields that a step loads, in the order of ``_STEP_INPUTS``."""
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
-        return self._call(_ffi.STEP, nstep, *state, data.native, ctrl)
+        return (*state, data.native, ctrl)
 
     def step_or_init(
         self,
@@ -741,10 +758,8 @@ class Mujoco:
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         chex.assert_shape(qpos, (self.mj_model.nq,))
         chex.assert_shape(qvel, (self.mj_model.nv,))
-        state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
-        flag = jnp.asarray(done, jnp.result_type(float))
-        inputs = (flag, qpos, qvel, *state, data.native, ctrl)
-        return self._call(_ffi.STEP_OR_INIT, nstep, *inputs)
+        inputs = self._step_inputs(data, ctrl)
+        return self._call(self._stepping(nstep), inputs, (done, _INIT, (qpos, qvel)))
 
     def replace(
         self,
@@ -788,8 +803,18 @@ class Mujoco:
         """The pinned engine's release, or ``None`` for the installed MuJoCo."""
         return None if self.engine is None else self.engine.version
 
-    def _call(self, op: int, nstep: int, *args: chex.Array) -> Data[jax.Array]:
-        """Run the ffi ``op`` on float ``args`` at JAX's default precision.
+    def _call(
+        self,
+        program: _ffi.Program,
+        inputs: Sequence[chex.Array],
+        alternative: tuple[chex.Array, _ffi.Program, Sequence[chex.Array]] | None = None,
+    ) -> Data[jax.Array]:
+        """Run ``program`` on float ``inputs`` at JAX's default precision.
+
+        Args:
+            program: What the ffi library runs on the world.
+            inputs: Arrays of the program's input fields.
+            alternative: ``(flag, program, inputs)`` to run instead if ``flag`` is true.
 
         Raises:
             RuntimeError: If the ffi library of this MuJoCo release cannot run.
@@ -801,17 +826,18 @@ class Mujoco:
                 f"cannot run: {reason}"
             )
         dtype = jnp.result_type(float)
+        other = None
+        if alternative is not None:
+            flag, program_b, inputs_b = alternative
+            other = (jnp.asarray(flag, dtype), program_b, [jnp.asarray(x, dtype) for x in inputs_b])
         outs = _ffi.call(
             _ffi.context(
-                self,
-                self.mj_model if self.engine is None else self.engine,
-                self.contact_forces,
-                self._version,
+                self, self.mj_model if self.engine is None else self.engine, self._version
             ),
-            op,
-            nstep,
-            [jnp.asarray(arg, dtype) for arg in args],
+            program,
+            [jnp.asarray(x, dtype) for x in inputs],
             self._shapes(),
+            other,
         )
         names = ["native" if name == "qacc_warmstart" else name for name in _ffi.OUTPUTS]
         return Data(**dict(zip(names, outs, strict=True)))
