@@ -166,7 +166,7 @@ def test_fields_a_program_does_not_compute_are_those_of_a_reset_world():
 
 
 def boxes(version: str | None, tmp_path: Path) -> physics.Mujoco:
-    """Ten boxes that fall onto a floor, stepped by a release, with contact forces."""
+    """Ten boxes that fall onto a floor, stepped by a release, ending steps with ``mj_step1``."""
     bodies = "".join(
         f'<body pos="{i} 0 1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
         for i in range(10)
@@ -174,10 +174,10 @@ def boxes(version: str | None, tmp_path: Path) -> physics.Mujoco:
     xml = f'<mujoco><worldbody>{bodies}<geom type="plane" size="50 50 .1"/></worldbody></mujoco>'
     installed = structs.MjModel.from_xml_string(xml)
     if version is None:
-        return physics.Mujoco(installed, contact_forces=True)
+        return physics.Mujoco(installed, contact_forces=True, step1=True)
     path = tmp_path / "boxes.xml"
     path.write_text(xml)
-    return physics.Mujoco(installed, contact_forces=True, engine=Engine(version, path))
+    return physics.Mujoco(installed, contact_forces=True, step1=True, engine=Engine(version, path))
 
 
 @pytest.mark.parametrize("version", [None, *SHIPPED])

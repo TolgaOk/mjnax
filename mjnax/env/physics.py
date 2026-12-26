@@ -12,6 +12,13 @@ that tasks read, together with a ``native`` payload that only the backend uses.
   other backends are compared. Given an
   :class:`~mjnax.env.engine.Engine`, it steps that pinned MuJoCo release instead of the
   installed one.
+
+After a step, the derived quantities of :class:`Data` describe the state before the last
+physics step, as after C MuJoCo's ``mj_step``. With ``step1=True``, every backend ends each
+step with C MuJoCo's ``mj_step1``, as dm_control does: the fields of ``STEP1`` and the
+position- and velocity-stage sensor readings then describe the new state, while
+``cfrc_ext``, ``qfrc_actuator``, ``qfrc_constraint``, and acceleration-stage sensor
+readings keep the values of the last physics step.
 """
 
 from __future__ import annotations
@@ -75,6 +82,24 @@ INTEGRATION = (
     "xfrc_applied",
     "eq_active",
 )
+#: Fields of ``DERIVED`` that ``mj_step1`` computes, besides the readings of position- and
+#: velocity-stage sensors in ``sensordata``.
+STEP1 = (
+    "xpos",
+    "xmat",
+    "xipos",
+    "xanchor",
+    "geom_xpos",
+    "geom_xmat",
+    "site_xpos",
+    "site_xmat",
+    "subtree_com",
+    "cinert",
+    "cvel",
+)
+#: Fields of ``DERIVED`` that ``mj_step1`` leaves at the last physics step, besides the
+#: readings of acceleration-stage sensors in ``sensordata``.
+_AFTER_STEP = tuple(name for name in DERIVED if name not in (*STEP1, "sensordata"))
 #: Rotation matrices of ``DERIVED`` that C MuJoCo stores flat.
 MATRICES = ("xmat", "geom_xmat", "site_xmat")
 #: Model fields that tasks read from the installed MuJoCo's compile, required to be
@@ -379,6 +404,33 @@ def _mjx_view(native: mjx.Data) -> Data[mjx.Data]:
     return Data(**fields, native=native)
 
 
+def _mjx_write(native: mjx.Data, values: dict[str, jax.Array]) -> mjx.Data:
+    """MJX data of any implementation with fields of the common view replaced."""
+    public = native.__dataclass_fields__
+    outer = {name: value for name, value in values.items() if name in public}
+    inner = {name: value for name, value in values.items() if name not in public}
+    return native.replace(**outer, _impl=native._impl.replace(**inner))
+
+
+def _mjx_step1(model: mjx.Model, native: mjx.Data) -> mjx.Data:
+    """MJX data of the JAX implementation after ``mj_step1``.
+
+    Runs the position stage, with collisions, and the velocity stage, each followed by its
+    sensors, as ``mjx.forward`` begins; the sensors update only their own readings, so the
+    acceleration stage keeps its values.
+    """
+    d = mjx.fwd_position(model, native)
+    d = mjx.sensor_pos(model, d)
+    d = mjx.fwd_velocity(model, d)
+    return mjx.sensor_vel(model, d)
+
+
+def _step1_sensors(mj_model: structs.MjModel) -> np.ndarray:
+    """Mask of the sensor readings that ``mj_step1`` computes, ``(nsensordata,)``."""
+    stages = np.asarray(mj_model.sensor_needstage) <= int(enums.mjtStage.mjSTAGE_VEL)
+    return np.repeat(stages, np.asarray(mj_model.sensor_dim))
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class Mjx:
     """Step MJX with its JAX implementation.
@@ -388,6 +440,8 @@ class Mjx:
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` after each step, as C MuJoCo's
             ``mj_rnePostConstraint`` does.
+        step1: End each step with ``mj_step1``, as dm_control does, on MJX's position and
+            velocity stages and their sensors.
 
     Public methods:
         init: Create data at a generalized position and velocity.
@@ -402,6 +456,7 @@ class Mjx:
     solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
     mj_model: structs.MjModel
     contact_forces: bool = False
+    step1: bool = False
 
     def __post_init__(self) -> None:
         """Validate that the model's solver is implemented."""
@@ -432,6 +487,8 @@ class Mjx:
         native = _mjx_step(self.model, data.native, ctrl, nstep)
         if self.contact_forces:
             native = mjx.rne_postconstraint(self.model, native)
+        if self.step1:
+            native = _mjx_step1(self.model, native)
         return _mjx_view(native)
 
     def replace(
@@ -490,6 +547,10 @@ class MjxWarp:
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` in each step, as C MuJoCo's
             ``mj_rnePostConstraint`` does.
+        step1: End each step with ``mj_step1``, as dm_control does. The Warp
+            implementation has no separate stages, so this runs its ``forward`` at the new
+            state and keeps what ``mj_step1`` does not compute from the step; it costs
+            about one more physics step per step.
         naconmax: Contact capacity across all worlds of a batch.
         njmax: Constraint capacity per world.
 
@@ -506,6 +567,7 @@ class MjxWarp:
     solvers: ClassVar[frozenset[enums.mjtSolver]] = MJX_SOLVERS
     mj_model: structs.MjModel
     contact_forces: bool = False
+    step1: bool = False
     _: dataclasses.KW_ONLY  # (just learned this cool trick)
     naconmax: int
     njmax: int
@@ -547,7 +609,22 @@ class MjxWarp:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         ctrl = jnp.asarray(ctrl, jnp.float32)
-        return _mjx_view(_mjx_step(self.model, data.native, ctrl, nstep))
+        native = _mjx_step(self.model, data.native, ctrl, nstep)
+        return _mjx_view(self._step1(native) if self.step1 else native)
+
+    def _step1(self, native: mjx.Data) -> mjx.Data:
+        """Data after ``mj_step1`` at the state of ``native``, which a step returned.
+
+        Warp's ``forward`` recomputes every quantity at the state; the fields of
+        ``_AFTER_STEP``, the acceleration-stage sensor readings, and the solver warm start
+        of ``native`` are kept.
+        """
+        before, after = _mjx_view(native), _mjx_view(mjx.forward(self.model, native))
+        values = {name: getattr(before, name) for name in _AFTER_STEP}
+        mask = _step1_sensors(self.mj_model)
+        values["sensordata"] = jnp.where(mask, after.sensordata, before.sensordata)
+        values["qacc_warmstart"] = native.qacc_warmstart
+        return _mjx_write(after.native, values)
 
     def replace(
         self,
@@ -665,6 +742,7 @@ class Mujoco:
         mj_model: Host MuJoCo model.
         contact_forces: Compute ``cfrc_ext`` after each step with
             ``mj_rnePostConstraint``.
+        step1: End each step with ``mj_step1``, as dm_control does, in the same ffi call.
         engine: Pinned MuJoCo release to step instead of the installed one.
 
     Public methods:
@@ -688,6 +766,7 @@ class Mujoco:
     solvers: ClassVar[frozenset[enums.mjtSolver]] = frozenset(enums.mjtSolver.__members__.values())
     mj_model: structs.MjModel
     contact_forces: bool = False
+    step1: bool = False
     engine: Engine | None = None
 
     def __post_init__(self) -> None:
@@ -730,10 +809,13 @@ class Mujoco:
         return self._call(self._stepping(nstep), self._step_inputs(data, ctrl))
 
     def _stepping(self, nstep: int) -> _ffi.Program:
-        """The program of a step: ``nstep`` calls of ``mj_step``, then contact forces if asked."""
+        """The program of a step: ``nstep`` calls of ``mj_step``, then contact forces, then
+        ``mj_step1``, as asked."""
         calls = (("mj_step", nstep),)
         if self.contact_forces:
             calls += (("mj_rnePostConstraint", 1),)
+        if self.step1:
+            calls += (("mj_step1", 1),)
         return _ffi.Program(calls, _STEP_INPUTS)
 
     def _step_inputs(self, data: Data[jax.Array], ctrl: chex.Array) -> tuple[chex.Array, ...]:

@@ -168,7 +168,7 @@ class HostMujoco(Mujoco):
         *,
         nstep: int,
     ) -> None:
-        """Restore the state, step C MuJoCo, and export world ``i``."""
+        """Restore the state, step C MuJoCo as the backend asks, and export world ``i``."""
         functions.mj_resetData(self.mj_model, scratch)
         scratch.qpos[:] = qpos
         scratch.qvel[:] = qvel
@@ -181,6 +181,8 @@ class HostMujoco(Mujoco):
         functions.mj_step(self.mj_model, scratch, nstep)
         if self.contact_forces:
             functions.mj_rnePostConstraint(self.mj_model, scratch)
+        if self.step1:
+            functions.mj_step1(self.mj_model, scratch)
         self._export(scratch, out, i)
 
     def _world_step_or_init(
@@ -204,4 +206,4 @@ class HostMujoco(Mujoco):
 def host(sim: Mujoco) -> HostMujoco:
     """The reference backend of ``sim``."""
     assert sim.engine is None, "the host reference steps only the installed MuJoCo"
-    return HostMujoco(sim.mj_model, contact_forces=sim.contact_forces)
+    return HostMujoco(sim.mj_model, contact_forces=sim.contact_forces, step1=sim.step1)
