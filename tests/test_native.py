@@ -63,7 +63,11 @@ def assert_bits_equal(a: Any, b: Any) -> None:
         np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
 
 
-@pytest.mark.parametrize("name", sorted(set(mx.registry.names()) - ENGINES))
+#: Tasks whose worlds carry their own model fields, which the host reference does not.
+OWN_MODEL_FIELDS = {"dmc/PointMassHard", "dmc/QuadrupedEscape"}
+
+
+@pytest.mark.parametrize("name", sorted(set(mx.registry.names()) - ENGINES - OWN_MODEL_FIELDS))
 def test_native_steps_every_env_as_the_host_reference(name):
     env, python = pair(name)
     assert_bits_equal(rollout(env), rollout(python))

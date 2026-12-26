@@ -6,7 +6,19 @@ running in that process, so the tests call these functions in a spawned process.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
+
+
+def _suite() -> Any:
+    """dm_control's suite, rendering nothing: Quadruped escape re-uploads its terrain to
+    rendering contexts, which the references neither need nor have."""
+    from dm_control import suite
+    from dm_control.mujoco import engine
+
+    setattr(engine.Physics, "contexts", property(lambda self: None))  # noqa: B010
+    return suite
 
 
 def rollout(
@@ -33,7 +45,8 @@ def rollout(
         model_fields: Model fields that the task writes each episode.
 
     Returns:
-        The start's ``qpos``, ``qvel``, solver ``warmstart``, and the poses of ``mocap``
+        The start's ``qpos``, ``qvel``, activations ``act0``, solver ``warmstart``, and the
+        poses of ``mocap``
         in ``mocap_pos`` and ``mocap_quat``, and the values of ``model_fields`` after the
         reset under their names; the first observation
         ``obs0``; the actions ``act``, observations ``obs``, rewards ``rew``, discounts
@@ -41,7 +54,7 @@ def rollout(
         ``time_t``, ``warmstart_t``); the action bounds ``low`` and ``high``; the control
         timestep ``dt``; and the step limit ``limit``.
     """
-    from dm_control import suite
+    suite = _suite()
 
     task_kwargs: dict[str, object] = {"random": seed}
     if time_limit is not None:
@@ -60,6 +73,7 @@ def rollout(
     out: dict[str, np.ndarray] = {
         "qpos": data.qpos.copy(),
         "qvel": data.qvel.copy(),
+        "act0": data.act.copy(),
         "warmstart": data.qacc_warmstart.copy(),
         **_poses(env.physics, mocap),
         **{name: getattr(env.physics.model, name).copy() for name in model_fields},
@@ -115,26 +129,28 @@ def _poses(physics: object, names: tuple[str, ...]) -> dict[str, np.ndarray]:
 
 
 def resets(domain: str, task: str, count: int) -> np.ndarray:
-    """Positions and velocities after resets with seeds ``0`` to ``count - 1``, ``(count, nq + nv)``.
+    """Positions, velocities, and activations after resets with seeds ``0`` to ``count - 1``,
+    ``(count, nq + nv + na)``.
 
     One environment is loaded and its task reseeded before each reset, which restarts the
     simulation as loading it anew does.
     """
-    from dm_control import suite
+    suite = _suite()
 
     env = suite.load(domain, task)
     states = []
     for seed in range(count):
         env.task._random = np.random.RandomState(seed)
         env.reset()
-        states.append(np.concatenate([env.physics.data.qpos, env.physics.data.qvel]))
+        data = env.physics.data
+        states.append(np.concatenate([data.qpos, data.qvel, data.act]))
     return np.asarray(states)
 
 
 def model(domain: str, task: str) -> bytes:
     """dm_control's model as ``mj_saveModel`` writes it, without the energy flag that the
     ports clear, made with seed 0 where its making draws."""
-    from dm_control import suite
+    suite = _suite()
     from mujoco import _enums as enums
 
     mj_model = suite.load(domain, task, task_kwargs={"random": 0}).physics.model.ptr

@@ -28,10 +28,17 @@ type DmcEnv = Env[Data, jax.Array, jax.Array]
 
 
 class Backend(Protocol):
-    """Constructor of a physics backend whose steps may end with ``mj_step1``."""
+    """Constructor of a physics backend whose steps may end with ``mj_step1`` and whose
+    ``init`` may run its forward pass under disable flags."""
 
     def __call__(
-        self, mj_model: structs.MjModel, /, *, contact_forces: bool = False, step1: bool = False
+        self,
+        mj_model: structs.MjModel,
+        /,
+        *,
+        contact_forces: bool = False,
+        step1: bool = False,
+        init_disable: int = 0,
     ) -> Physics[Data]: ...
 
 
@@ -133,13 +140,17 @@ def frame_skip(task: Any) -> int:
     return int(round(task.control_timestep / task.mj_model.opt.timestep))
 
 
+#: Disable flags of dm_control's ``after_reset``, the forward pass that ends every reset.
+_AFTER_RESET = int(enums.mjtDisableBit.mjDSBL_ACTUATION)
+
+
 def build(task: Any) -> DmcEnv:
     """Compose a task with its backend, deriving the observation shape from a reset.
 
     As in dm_control, an actuator without a control range takes actions within MuJoCo's
     largest value, ``mjMAXVAL``.
     """
-    phys = task.backend(task.mj_model, step1=True)
+    phys = task.backend(task.mj_model, step1=True, init_disable=_AFTER_RESET)
     obs = jax.eval_shape(lambda: task.obs(task.reset(jrd.key(0), phys)))
     limited = task.mj_model.actuator_ctrllimited.astype(bool)[:, None]
     bounds = np.where(

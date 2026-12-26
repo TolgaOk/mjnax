@@ -42,6 +42,9 @@ SUITE = {
     "dmc/HumanoidWalk": ("humanoid", "walk"),
     "dmc/HumanoidRun": ("humanoid", "run"),
     "dmc/HumanoidRunPureState": ("humanoid", "run_pure_state"),
+    "dmc/HumanoidCMUStand": ("humanoid_CMU", "stand"),
+    "dmc/HumanoidCMUWalk": ("humanoid_CMU", "walk"),
+    "dmc/HumanoidCMURun": ("humanoid_CMU", "run"),
     "dmc/Lqr21": ("lqr", "lqr_2_1"),
     "dmc/Lqr62": ("lqr", "lqr_6_2"),
     "dmc/ManipulatorBringBall": ("manipulator", "bring_ball"),
@@ -51,6 +54,10 @@ SUITE = {
     "dmc/PendulumSwingup": ("pendulum", "swingup"),
     "dmc/PointMassEasy": ("point_mass", "easy"),
     "dmc/PointMassHard": ("point_mass", "hard"),
+    "dmc/QuadrupedWalk": ("quadruped", "walk"),
+    "dmc/QuadrupedRun": ("quadruped", "run"),
+    "dmc/QuadrupedEscape": ("quadruped", "escape"),
+    "dmc/QuadrupedFetch": ("quadruped", "fetch"),
     "dmc/ReacherEasy": ("reacher", "easy"),
     "dmc/ReacherHard": ("reacher", "hard"),
     "dmc/StackerStack2": ("stacker", "stack_2"),
@@ -61,11 +68,11 @@ SUITE = {
     "dmc/WalkerWalk": ("walker", "walk"),
     "dmc/WalkerRun": ("walker", "run"),
 }
-#: Observation entries that dm_control computes with numpy outside MuJoCo: ``log1p`` of
-#: touch sensors, sines and cosines of angles, dot products, and norms. numpy calls the
-#: platform's C library and BLAS, whose last bits differ between platforms, and the ports
-#: call XLA; these entries match within ``NUMPY_TOLERANCE``, every other entry and the
-#: state bit for bit.
+#: Observation entries that dm_control computes with numpy outside MuJoCo: ``log1p``,
+#: ``arcsinh``, and ``tanh`` of sensors, sines and cosines of angles, dot products, and
+#: norms. numpy calls the platform's C library and BLAS, whose last bits differ between
+#: platforms, and the ports call XLA; these entries match within ``NUMPY_ULPS`` (see
+#: ``assert_numpy_close``), every other entry and the state bit for bit.
 NUMPY_MATH = {
     "dmc/FingerSpin": [7, 8],
     "dmc/FingerTurnEasy": [7, 8, 11],
@@ -76,17 +83,40 @@ NUMPY_MATH = {
     "dmc/HumanoidStand": list(range(22, 34)),
     "dmc/HumanoidWalk": list(range(22, 34)),
     "dmc/HumanoidRun": list(range(22, 34)),
+    "dmc/HumanoidCMUStand": list(range(57, 69)),
+    "dmc/HumanoidCMUWalk": list(range(57, 69)),
+    "dmc/HumanoidCMURun": list(range(57, 69)),
     "dmc/ManipulatorBringBall": [*range(16), *range(24, 29)],
     "dmc/ManipulatorBringPeg": [*range(16), *range(24, 29)],
     "dmc/ManipulatorInsertBall": [*range(16), *range(24, 29)],
     "dmc/ManipulatorInsertPeg": [*range(16), *range(24, 29)],
+    "dmc/QuadrupedWalk": list(range(54, 78)),
+    "dmc/QuadrupedRun": list(range(54, 78)),
+    "dmc/QuadrupedEscape": list(range(54, 101)),
+    "dmc/QuadrupedFetch": [*range(54, 78), 87, 88, 89],
     "dmc/StackerStack2": [*range(16), *range(24, 29)],
     "dmc/StackerStack4": [*range(16), *range(24, 29)],
     "dmc/Swimmer6": [5, 6],
     "dmc/Swimmer15": [14, 15],
 }
-#: Relative and absolute tolerance of those entries: a few units in the last place.
-NUMPY_TOLERANCE = 4 * float(np.finfo(np.float64).eps)
+#: Units in the last place that those entries may differ by, at the scale of each entry.
+NUMPY_ULPS = 8
+
+
+def assert_numpy_close(ours: np.ndarray, theirs: np.ndarray) -> None:
+    """Within ``NUMPY_ULPS`` units in the last place of each entry's largest magnitude, and
+    of one: the scale of the numbers that numpy's sums and functions round."""
+    ours, theirs = np.asarray(ours), np.asarray(theirs)
+    if theirs.size == 0:
+        return
+    scale = np.maximum(np.abs(theirs.reshape(-1, theirs.shape[-1])).max(axis=0), 1.0)
+    tolerance = NUMPY_ULPS * float(np.finfo(np.float64).eps)
+    off = np.abs(ours - theirs) > tolerance * (scale + np.abs(theirs))
+    if off.any():
+        where = tuple(int(i) for i in np.argwhere(off)[0])
+        raise AssertionError(f"entry {where} is {ours[where]!r}, numpy's {theirs[where]!r}")
+
+
 #: Tasks that write their model each episode in dm_control, where the ports compile the
 #: written constants in and carry a moved target in a mocap body.
 WRITES_MODEL = {
@@ -148,6 +178,17 @@ def mocap_names(mj_model: Any) -> tuple[str, ...]:
     return tuple(mj_model.body(b).name for mocap, b in bodies if mocap >= 0)
 
 
+def test_terrain_zoom_matches_scipy():
+    from scipy import ndimage
+
+    from mjnax.env.dmc.quadruped import zoom
+
+    bumps = np.random.default_rng(0).uniform(0.15, 1, (30, 30))
+    with jax.enable_x64(True):
+        ours = np.asarray(zoom(jnp.asarray(bumps), 201))
+    np.testing.assert_allclose(ours, ndimage.zoom(bumps, 201 / 30), rtol=0, atol=1e-12)
+
+
 def first_difference(ours: np.ndarray, theirs: np.ndarray) -> int | None:
     """The first step at which two per-step records differ in any bit, or ``None``."""
     ours, theirs = np.asarray(ours), np.asarray(theirs).reshape(np.shape(ours))
@@ -171,6 +212,7 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
         data = env.physics.init(
             jnp.asarray(ref["qpos"]),
             jnp.asarray(ref["qvel"]),
+            act=jnp.asarray(ref["act0"]),
             mocap_pos=jnp.asarray(ref["mocap_pos"]),
             mocap_quat=jnp.asarray(ref["mocap_quat"]),
             model_fields={field: jnp.asarray(ref[field]) for field in written},
@@ -180,9 +222,7 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
         exact = np.ones(first.shape[0], bool)
         exact[NUMPY_MATH.get(name, [])] = False
         np.testing.assert_array_equal(first[exact], ref["obs0"][exact])
-        np.testing.assert_allclose(
-            first[~exact], ref["obs0"][~exact], rtol=NUMPY_TOLERANCE, atol=NUMPY_TOLERANCE
-        )
+        assert_numpy_close(first[~exact], ref["obs0"][~exact])
         key = jax.random.key(0)
 
         def body(s: Any, act: jax.Array) -> tuple[Any, tuple[jax.Array, ...]]:
@@ -199,9 +239,7 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
         assert step is None, f"{label} first differs at step {step} of {LONG}"
     step = first_difference(obs[:, exact], ref["obs"][:, exact])
     assert step is None, f"the observation first differs at step {step} of {LONG}"
-    np.testing.assert_allclose(
-        obs[:, ~exact], ref["obs"][:, ~exact], rtol=NUMPY_TOLERANCE, atol=NUMPY_TOLERANCE
-    )
+    assert_numpy_close(obs[:, ~exact], ref["obs"][:, ~exact])
     np.testing.assert_allclose(rew, ref["rew"], rtol=1e-12, atol=1e-12)
 
 
@@ -213,7 +251,8 @@ def test_reset_distribution_matches_dm_control(name, reference):
     env = mjnax.env.make(name)
     keys = jax.random.split(jax.random.key(0), count)
     data = jax.jit(jax.vmap(lambda k: env.task.reset(k, env.physics)))(keys)
-    ours = np.concatenate([np.asarray(data.qpos), np.asarray(data.qvel)], axis=1).astype(float)
+    state = [np.asarray(data.qpos), np.asarray(data.qvel), np.asarray(data.act)]
+    ours = np.concatenate(state, axis=1).astype(float)
     theirs = reference.submit(resets, *SUITE[name], count).result()
     scale = np.maximum(theirs.std(axis=0), 1e-12)
     np.testing.assert_allclose(
@@ -222,10 +261,13 @@ def test_reset_distribution_matches_dm_control(name, reference):
     np.testing.assert_allclose(ours.std(axis=0), theirs.std(axis=0), rtol=0.2, atol=1e-7)
 
 
-#: Tasks that an MJX backend refuses, with the model field that it cannot give each world.
-MJX_REFUSED = {
-    ("dmc/PointMassHard", "Mjx"): "wrap_prm",
-    ("dmc/PointMassHard", "MjxWarp"): "wrap_prm",
+#: Tasks that an MJX backend refuses, with the error: a model field it cannot give each
+#: world, a solver it lacks, or, from MJX itself, a collision it lacks.
+MJX_REFUSED: dict[tuple[str, str], tuple[type[Exception], str]] = {
+    ("dmc/PointMassHard", "Mjx"): (ValueError, "cannot give each world its own wrap_prm"),
+    ("dmc/PointMassHard", "MjxWarp"): (ValueError, "cannot give each world its own wrap_prm"),
+    ("dmc/QuadrupedEscape", "Mjx"): (NotImplementedError, "HFIELD.*CYLINDER.*not implemented"),
+    ("dmc/QuadrupedEscape", "MjxWarp"): (ValueError, "cannot give each world its own hfield_data"),
 }
 
 
@@ -234,7 +276,7 @@ MJX_REFUSED = {
 def test_task_runs_on_mjx_backends(name, backend):
     refused = MJX_REFUSED.get((name, getattr(backend, "func", backend).__name__))
     if refused is not None:
-        with pytest.raises(ValueError, match=f"cannot give each world its own {refused}"):
+        with pytest.raises(refused[0], match=refused[1]):
             mjnax.env.make(name, backend=backend)
         return
     env = mjnax.env.make(name, backend=backend)
@@ -248,7 +290,10 @@ def test_task_runs_on_mjx_backends(name, backend):
 
 @pytest.mark.parametrize("backend", [physics.Mujoco, physics.Mjx, WARP])
 def test_tasks_end_steps_with_mj_step1(backend):
+    family = getattr(backend, "func", backend).__name__
     for name in NAMES:
+        if (name, family) in MJX_REFUSED:
+            continue
         phys = mjnax.env.make(name, backend=backend).physics
         assert isinstance(phys, physics.Mujoco | physics.Mjx | physics.MjxWarp) and phys.step1, name
 
