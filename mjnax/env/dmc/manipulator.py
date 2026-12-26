@@ -128,7 +128,9 @@ class _Bring:
             pose = jnp.where(in_hand, hand, jnp.where(anywhere, drawn, jnp.stack([x, z, angle])))
             speed = jrd.uniform(kv, (), minval=-5, maxval=5)
             qvel = start.qvel.at[object_x].set(jnp.where(anywhere, speed, start.qvel[object_x]))
-            return _common.Start(qpos.at[objects].set(pose), qvel, pos, quat)
+            return start._replace(
+                qpos=qpos.at[objects].set(pose), qvel=qvel, mocap_pos=pos, mocap_quat=quat
+            )
 
         return _common.init(phys, _common.collision_free(phys, key, attempt))
 

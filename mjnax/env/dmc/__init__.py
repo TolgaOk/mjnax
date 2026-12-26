@@ -42,7 +42,7 @@ from mjnax.env.dmc.manipulator import (
     ManipulatorInsertPeg,
 )
 from mjnax.env.dmc.pendulum import PendulumSwingup
-from mjnax.env.dmc.point_mass import PointMassEasy
+from mjnax.env.dmc.point_mass import PointMassEasy, PointMassHard
 from mjnax.env.dmc.reacher import ReacherEasy, ReacherHard
 from mjnax.env.dmc.stacker import StackerStack2, StackerStack4
 from mjnax.env.dmc.swimmer import Swimmer6, Swimmer15
@@ -78,6 +78,7 @@ RECIPES = (
     ManipulatorInsertPeg(),
     PendulumSwingup(),
     PointMassEasy(),
+    PointMassHard(),
     ReacherEasy(),
     ReacherHard(),
     StackerStack2(),

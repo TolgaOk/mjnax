@@ -194,31 +194,44 @@ def limited_and_rotational(key: jax.Array, mj_model: structs.MjModel) -> jax.Arr
 
 
 class Start(NamedTuple):
-    """The fields of ``mjData`` that dm_control's resets write before the forward pass.
+    """The fields of ``mjData`` that dm_control's resets write before the forward pass, and
+    the model fields they write.
 
     Attributes:
         qpos: Positions ``(nq,)``.
         qvel: Velocities ``(nv,)``.
+        act: Actuator activations ``(na,)``.
         mocap_pos: Positions of the mocap bodies ``(nmocap, 3)``.
         mocap_quat: Orientations of the mocap bodies ``(nmocap, 4)``.
+        model_fields: The world's own values of model fields.
     """
 
     qpos: jax.Array
     qvel: jax.Array
+    act: jax.Array
     mocap_pos: jax.Array
     mocap_quat: jax.Array
+    model_fields: dict[str, jax.Array]
 
 
-def rest(mj_model: structs.MjModel) -> Start:
-    """The start of reset data: reference positions, at rest, mocap bodies at their poses
-    in the model."""
+def rest(mj_model: structs.MjModel, model_fields: tuple[str, ...] = ()) -> Start:
+    """The start of reset data: reference positions, at rest, no activations, mocap bodies
+    at their poses in the model, and the model's own values of the fields ``model_fields``."""
     fields = physics.start(mj_model, mj_model.qpos0, np.zeros(mj_model.nv))
-    return Start(**{name: jnp.asarray(value) for name, value in fields.items()})
+    own = physics.own_fields(mj_model, {name: getattr(mj_model, name) for name in model_fields})
+    return Start(**{name: jnp.asarray(value) for name, value in fields.items()}, model_fields=own)
 
 
 def init(phys: Physics[Data], start: Start) -> Data:
     """Forward-computed data at ``start``."""
-    return phys.init(start.qpos, start.qvel, mocap_pos=start.mocap_pos, mocap_quat=start.mocap_quat)
+    return phys.init(
+        start.qpos,
+        start.qvel,
+        act=start.act,
+        mocap_pos=start.mocap_pos,
+        mocap_quat=start.mocap_quat,
+        model_fields=start.model_fields,
+    )
 
 
 def collision_free(

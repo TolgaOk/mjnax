@@ -17,6 +17,7 @@ def rollout(
     hold: int = 1,
     time_limit: float | None = None,
     mocap: tuple[str, ...] = (),
+    model_fields: tuple[str, ...] = (),
 ) -> dict[str, np.ndarray]:
     """A rollout of uniformly random actions from a reset, with the full state of every step.
 
@@ -29,10 +30,12 @@ def rollout(
         time_limit: Episode duration in seconds, or ``None`` for the task's own.
         mocap: Names of the world bodies, geoms, or sites that the port carries in mocap
             bodies, in the order of its mocap bodies.
+        model_fields: Model fields that the task writes each episode.
 
     Returns:
         The start's ``qpos``, ``qvel``, solver ``warmstart``, and the poses of ``mocap``
-        in ``mocap_pos`` and ``mocap_quat``; the first observation
+        in ``mocap_pos`` and ``mocap_quat``, and the values of ``model_fields`` after the
+        reset under their names; the first observation
         ``obs0``; the actions ``act``, observations ``obs``, rewards ``rew``, discounts
         ``discount``, and states after each step (``qpos_t``, ``qvel_t``, ``act_t``,
         ``time_t``, ``warmstart_t``); the action bounds ``low`` and ``high``; the control
@@ -59,6 +62,7 @@ def rollout(
         "qvel": data.qvel.copy(),
         "warmstart": data.qacc_warmstart.copy(),
         **_poses(env.physics, mocap),
+        **{name: getattr(env.physics.model, name).copy() for name in model_fields},
         "obs0": first.observation["observations"].copy(),
         "act": acts,
         "low": np.asarray(spec.minimum, float),

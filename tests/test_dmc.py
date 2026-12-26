@@ -50,6 +50,7 @@ SUITE = {
     "dmc/ManipulatorInsertPeg": ("manipulator", "insert_peg"),
     "dmc/PendulumSwingup": ("pendulum", "swingup"),
     "dmc/PointMassEasy": ("point_mass", "easy"),
+    "dmc/PointMassHard": ("point_mass", "hard"),
     "dmc/ReacherEasy": ("reacher", "easy"),
     "dmc/ReacherHard": ("reacher", "hard"),
     "dmc/StackerStack2": ("stacker", "stack_2"),
@@ -161,15 +162,18 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
     without a time limit: the state after every step, which determines every later step,
     and the observation match bit for bit. Actions are drawn every step, or held for 20
     steps for larger motions."""
-    mocap = mocap_names(mjnax.env.registry.recipe(name).mj_model)
-    ref = reference.submit(rollout, *SUITE[name], 0, LONG, hold, math.inf, mocap).result()
     with jax.enable_x64(True):
         env = mjnax.env.make(name, time_limit=math.inf)
+        mocap = mocap_names(env.physics.mj_model)
+        written = tuple(env.init(jax.random.key(0)).data.model_fields)
+        args = (*SUITE[name], 0, LONG, hold, math.inf, mocap, written)
+        ref = reference.submit(rollout, *args).result()
         data = env.physics.init(
             jnp.asarray(ref["qpos"]),
             jnp.asarray(ref["qvel"]),
             mocap_pos=jnp.asarray(ref["mocap_pos"]),
             mocap_quat=jnp.asarray(ref["mocap_quat"]),
+            model_fields={field: jnp.asarray(ref[field]) for field in written},
         )
         state = env.State(data=dataclasses.replace(data, native=jnp.asarray(ref["warmstart"])))
         first = np.asarray(env.obs(state))
@@ -218,9 +222,21 @@ def test_reset_distribution_matches_dm_control(name, reference):
     np.testing.assert_allclose(ours.std(axis=0), theirs.std(axis=0), rtol=0.2, atol=1e-7)
 
 
+#: Tasks that an MJX backend refuses, with the model field that it cannot give each world.
+MJX_REFUSED = {
+    ("dmc/PointMassHard", "Mjx"): "wrap_prm",
+    ("dmc/PointMassHard", "MjxWarp"): "wrap_prm",
+}
+
+
 @pytest.mark.parametrize("backend", [physics.Mjx, WARP])
 @pytest.mark.parametrize("name", NAMES)
 def test_task_runs_on_mjx_backends(name, backend):
+    refused = MJX_REFUSED.get((name, getattr(backend, "func", backend).__name__))
+    if refused is not None:
+        with pytest.raises(ValueError, match=f"cannot give each world its own {refused}"):
+            mjnax.env.make(name, backend=backend)
+        return
     env = mjnax.env.make(name, backend=backend)
     keys = jax.random.split(jax.random.key(0), 4)
     state = jax.vmap(env.init)(keys)
