@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import functools
 import warnings
@@ -63,6 +64,43 @@ SLAB_XML = """
       <geom type="box" size="0.3 0.3 0.05"/>
     </body>
     <body name="ball" pos="0 0 0.5">
+      <freejoint/>
+      <geom type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+
+#: A point mass that two actuators push along fixed tendons, whose coefficients
+#: (``wrap_prm``) set the direction each pushes, as in dm_control's point_mass.
+TENDONS_XML = """
+<mujoco>
+  <option timestep="0.02"/>
+  <worldbody>
+    <body name="mass">
+      <joint name="x" type="slide" axis="1 0 0" damping="1"/>
+      <joint name="y" type="slide" axis="0 1 0" damping="1"/>
+      <geom type="sphere" size="0.05" mass="0.3"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t1"><joint joint="x" coef="1"/><joint joint="y" coef="0"/></fixed>
+    <fixed name="t2"><joint joint="x" coef="0"/><joint joint="y" coef="1"/></fixed>
+  </tendon>
+  <actuator>
+    <motor tendon="t1" ctrllimited="true" ctrlrange="-1 1"/>
+    <motor tendon="t2" ctrllimited="true" ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>
+"""
+
+#: A ball over a 3 x 3 height field, whose heights (``hfield_data``) start at zero.
+TERRAIN_XML = """
+<mujoco>
+  <asset><hfield name="ground" nrow="3" ncol="3" size="1 1 0.5 0.1"/></asset>
+  <worldbody>
+    <geom type="hfield" hfield="ground"/>
+    <body name="ball" pos="0 0 0.3">
       <freejoint/>
       <geom type="sphere" size="0.1"/>
     </body>
@@ -219,6 +257,134 @@ def test_init_checks_mocap_shapes(backend):
         phys.init(qpos, qvel, mocap_pos=jnp.zeros((2, 3)))
     with pytest.raises(AssertionError):
         phys.init(qpos, qvel, mocap_quat=jnp.zeros(4))
+
+
+def _written(mj_model: structs.MjModel, **fields: np.ndarray) -> structs.MjModel:
+    """A copy of ``mj_model`` with model fields written, as dm_control writes them."""
+    written = copy.deepcopy(mj_model)
+    for name, value in fields.items():
+        getattr(written, name)[:] = value
+    return written
+
+
+def _c_mujoco(
+    mj_model: structs.MjModel, ctrl: np.ndarray, steps: int, qpos: np.ndarray | None = None
+) -> structs.MjData:
+    """C MuJoCo's data after ``mj_forward`` at ``qpos``, then ``steps`` steps under ``ctrl``."""
+    mj_data = structs.MjData(mj_model)
+    if qpos is not None:
+        mj_data.qpos[:] = qpos
+    functions.mj_forward(mj_model, mj_data)
+    mj_data.ctrl[:] = ctrl
+    functions.mj_step(mj_model, mj_data, steps)
+    return mj_data
+
+
+def test_each_world_steps_with_its_own_model_fields():
+    mj_model = structs.MjModel.from_xml_string(TENDONS_XML)
+    phys = physics.Mujoco(mj_model)
+    prms = np.array([[0.6, 0.8, -0.8, 0.6], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 0.0]])
+    ctrl = np.array([0.5, -0.3])
+    qpos, qvel = jnp.zeros((3, mj_model.nq)), jnp.zeros((3, mj_model.nv))
+    data = jax.vmap(lambda q, v, p: phys.init(q, v, model_fields={"wrap_prm": p}))(
+        qpos, qvel, jnp.asarray(prms)
+    )
+    step = jax.jit(jax.vmap(lambda d: phys.step(d, jnp.asarray(ctrl), 10)))
+    for _ in range(2):
+        data = step(data)
+    for k, prm in enumerate(prms):
+        reference = _c_mujoco(_written(mj_model, wrap_prm=prm), ctrl, 20)
+        np.testing.assert_allclose(data.qpos[k], reference.qpos, atol=1e-5, err_msg=str(k))
+        np.testing.assert_allclose(data.qfrc_actuator[k], reference.qfrc_actuator, atol=1e-5)
+        np.testing.assert_allclose(data.model_fields["wrap_prm"][k], prm, atol=1e-7)
+    fresh = phys.snapshot(jax.tree.map(lambda x: x[0], data))
+    chosen = phys.where(jnp.bool_(True), fresh, jax.tree.map(lambda x: x[1], data))
+    np.testing.assert_allclose(chosen.model_fields["wrap_prm"], prms[0], atol=1e-7)
+
+
+def test_a_restart_takes_its_own_model_fields_in_the_step():
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(TENDONS_XML)
+        phys = physics.Mujoco(mj_model)
+        prms = jnp.array([[0.6, 0.8, -0.8, 0.6], [0.0, 1.0, 1.0, 0.0]])
+        zeros = jnp.zeros((2, mj_model.nq))
+        data = jax.vmap(lambda q, p: phys.init(q, q, model_fields={"wrap_prm": p}))(zeros, prms)
+        done = jnp.array([True, False])
+        ctrl = jnp.asarray([[0.5, -0.3]] * 2)
+        fused = jax.vmap(
+            lambda d, c, f, q, p: phys.step_or_init(d, c, 5, f, q, q, model_fields={"wrap_prm": p})
+        )(data, ctrl, done, zeros, prms[::-1])
+        np.testing.assert_array_equal(fused.model_fields["wrap_prm"], prms[::-1].at[1].set(prms[1]))
+        reference = _c_mujoco(
+            _written(mj_model, wrap_prm=np.asarray(prms[1])), np.asarray(ctrl[1]), 5
+        )
+        np.testing.assert_array_equal(fused.qpos[1], reference.qpos)
+        np.testing.assert_array_equal(fused.qpos[0], zeros[0])
+
+
+def test_a_world_without_model_fields_runs_the_models_own():
+    """Worlds of one model share each thread's copy of it; a world that wrote a model field
+    leaves no trace in the worlds after it that do not carry the field."""
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(TENDONS_XML)
+        ctrl = jnp.array([0.5, -0.3])
+        carrier, plain = physics.Mujoco(mj_model), physics.Mujoco(mj_model)
+        zeros = jnp.zeros(mj_model.nq)
+        moved = carrier.init(zeros, zeros, model_fields={"wrap_prm": jnp.array([0, 1, 1, 0])})
+        carrier.step(moved, ctrl, 5)
+        stepped = plain.step(plain.init(zeros, zeros), ctrl, 5)
+        np.testing.assert_array_equal(stepped.qpos, _c_mujoco(mj_model, np.asarray(ctrl), 5).qpos)
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+def test_mjx_refuses_model_fields_it_holds_static(backend):
+    phys = backend(structs.MjModel.from_xml_string(TENDONS_XML))
+    zeros = jnp.zeros(phys.mj_model.nq)
+    with pytest.raises(ValueError, match="own wrap_prm: MJX holds it as a static numpy array"):
+        phys.init(zeros, zeros, model_fields={"wrap_prm": jnp.array([0.0, 1.0, 1.0, 0.0])})
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, physics.Mujoco])
+def test_each_world_collides_with_its_own_terrain(backend):
+    """The Mujoco backend against C MuJoCo, Mjx against itself on the written model, since
+    its height field collisions differ from C MuJoCo's."""
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(TERRAIN_XML)
+        phys = backend(mj_model)
+        flat, bump = np.zeros(9), np.zeros(9)
+        bump[4] = 0.5
+        qpos = jnp.tile(jnp.asarray(mj_model.qpos0), (2, 1))
+        terrains = jnp.asarray(np.stack([flat, bump]))
+        data = jax.vmap(
+            lambda q, h: phys.init(q, jnp.zeros(mj_model.nv), model_fields={"hfield_data": h})
+        )(qpos, terrains)
+        data = jax.jit(jax.vmap(lambda d: phys.step(d, jnp.zeros(0), 25)))(data)
+        for k, heights in enumerate((flat, bump)):
+            written = _written(mj_model, hfield_data=heights)
+            if backend is physics.Mujoco:
+                reference = _c_mujoco(written, np.zeros(0), 25)
+            else:
+                alone = backend(written)
+                start = alone.init(qpos[k], jnp.zeros(mj_model.nv))
+                reference = alone.step(start, jnp.zeros(0), 25)
+            np.testing.assert_allclose(data.qpos[k], reference.qpos, atol=1e-9, err_msg=str(k))
+            assert int(data.ncon[k]) == int(reference.ncon)
+        assert data.qpos[1, 2] > data.qpos[0, 2] + 0.04
+
+
+def test_mjx_warp_refuses_model_fields_that_mujoco_warp_cannot_batch():
+    phys = WARP(structs.MjModel.from_xml_string(TERRAIN_XML))
+    qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
+    with pytest.raises(ValueError, match="own hfield_data: mujoco_warp does not batch it"):
+        phys.init(qpos, qvel, model_fields={"hfield_data": jnp.zeros(9)})
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_world_carries_only_allowed_model_fields(backend):
+    phys = backend(structs.MjModel.from_xml_string(TENDONS_XML))
+    zeros = jnp.zeros(phys.mj_model.nq)
+    with pytest.raises(ValueError, match="own values of only hfield_data, wrap_prm, not body_mass"):
+        phys.init(zeros, zeros, model_fields={"body_mass": jnp.ones(2)})
 
 
 def _dot_precisions(jaxpr: Any) -> list[Any]:

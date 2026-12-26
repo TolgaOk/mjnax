@@ -27,7 +27,7 @@ import copy as copy_module
 import dataclasses
 import functools
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, final
 
@@ -164,6 +164,8 @@ class Data[N]:
         sensordata: Sensor readings ``(nsensordata,)``.
         ncon: Number of contacts, MuJoCo's ``ncon``, an ``int32`` scalar.
         native: Backend payload.
+        model_fields: This world's own values of fields of ``MODEL_FIELDS``, flat, which
+            every step uses in place of the model's; empty for most worlds.
     """
 
     qpos: jax.Array
@@ -191,6 +193,7 @@ class Data[N]:
     sensordata: jax.Array
     ncon: jax.Array
     native: N
+    model_fields: dict[str, jax.Array] = dataclasses.field(default_factory=dict)
 
 
 @final
@@ -208,6 +211,7 @@ class Snapshot[N]:
 
     Attributes:
         native: Integration buffers of the backend outside the fields of :class:`Data`.
+        model_fields: The world's own values of model fields, as in :class:`Data`.
     """
 
     qpos: jax.Array
@@ -235,6 +239,7 @@ class Snapshot[N]:
     sensordata: jax.Array
     ncon: jax.Array
     native: N
+    model_fields: dict[str, jax.Array] = dataclasses.field(default_factory=dict)
 
 
 @jax.tree_util.register_dataclass
@@ -303,20 +308,21 @@ def _data_flatten(data: Data[Any]) -> tuple[list[tuple[Any, Any]], tuple[int, ..
         else:
             places.append(0)
             children.append((jax.tree_util.GetAttrKey(name), value))
+    children.append((jax.tree_util.GetAttrKey("model_fields"), data.model_fields))
     children.append((jax.tree_util.GetAttrKey("native"), native))
     return children, tuple(places)
 
 
 def _data_unflatten(places: tuple[int, ...], children: Any) -> Data[Any]:
     """Rebuild :class:`Data`, reading shared fields from ``native``."""
-    *own, native = children
+    *own, model_fields, native = children
     values = iter(own)
     impl = getattr(native, "_impl", None)
     fields = {
         name: next(values) if place == 0 else getattr(native if place == 1 else impl, name)
         for name, place in zip(STATE + DERIVED, places, strict=True)
     }
-    return Data(**fields, native=native)
+    return Data(**fields, native=native, model_fields=model_fields)
 
 
 jax.tree_util.register_pytree_with_keys(
@@ -353,6 +359,31 @@ def _check_solver(mj_model: structs.MjModel, backend: Any) -> None:
 _FULL_PRECISION = functools.partial(jax.default_matmul_precision, "highest")
 
 
+def _mjx_fields(backend: Any, values: dict[str, jax.Array]) -> dict[str, jax.Array]:
+    """``values``, if MJX can give each world its own: those of its model's JAX arrays.
+
+    Raises:
+        ValueError: If MJX holds one as a static numpy array, the same for every world.
+    """
+    types = {f.name: f.type for f in dataclasses.fields(mjx.Model)}
+    for name in values:
+        if types.get(name) is not jax.Array:
+            raise ValueError(
+                f"{type(backend).__name__} cannot give each world its own {name}: MJX holds "
+                "it as a static numpy array"
+            )
+    return values
+
+
+def _with_fields(model: mjx.Model, values: dict[str, jax.Array]) -> mjx.Model:
+    """``model`` with a world's own values of model fields, at the model's dtypes."""
+    if not values:
+        return model
+    return model.replace(
+        **{k: jnp.asarray(v, jnp.asarray(getattr(model, k)).dtype) for k, v in values.items()}
+    )
+
+
 def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) -> mjx.Data:
     """Hold ``ctrl`` for ``nstep`` MJX steps.
 
@@ -368,7 +399,7 @@ def _mjx_replace(data: Data[mjx.Data], state: dict[str, chex.Array]) -> Data[mjx
     """Write copies of state fields into MJX data without recomputing derived quantities."""
     native = data.native
     values = {k: jnp.array(v, getattr(native, k).dtype) for k, v in state.items()}
-    return _mjx_view(native.replace(**values), data.ncon)
+    return _mjx_view(native.replace(**values), data.ncon, data.model_fields)
 
 
 def _state(
@@ -384,7 +415,7 @@ def _mjx_snapshot(data: Data[mjx.Data]) -> Snapshot[MjxIntegration]:
     native = data.native
     rest = {f.name: getattr(native, f.name) for f in dataclasses.fields(MjxIntegration)}
     fields = {name: getattr(data, name) for name in STATE + DERIVED}
-    return Snapshot(**fields, native=MjxIntegration(**rest))
+    return Snapshot(**fields, native=MjxIntegration(**rest), model_fields=data.model_fields)
 
 
 def _mjx_where(
@@ -410,24 +441,31 @@ def _mjx_where(
         if n not in public
     }
     native = native.replace(**outer, _impl=native._impl.replace(**inner))
-    return _mjx_view(native, jnp.where(done, fresh.ncon, data.ncon))
+    own = _where_fields(done, fresh.model_fields, data.model_fields)
+    return _mjx_view(native, jnp.where(done, fresh.ncon, data.ncon), own)
 
 
 #: Fields of the view that MJX data holds by name; ``ncon`` is counted from its contacts.
 _VIEWED = tuple(name for name in STATE + DERIVED if name != "ncon")
 
 
-def _mjx_view(native: mjx.Data, ncon: jax.Array | None = None) -> Data[mjx.Data]:
+def _mjx_view(
+    native: mjx.Data,
+    ncon: jax.Array | None = None,
+    model_fields: dict[str, jax.Array] | None = None,
+) -> Data[mjx.Data]:
     """Expose MJX data of any implementation through the common view.
 
     Args:
         native: MJX data.
         ncon: Its number of contacts, if known; counted from its contacts otherwise,
             which data without its shared buffers lacks.
+        model_fields: The world's own values of model fields.
     """
     public = native.__dataclass_fields__
     fields = {name: getattr(native if name in public else native._impl, name) for name in _VIEWED}
-    return Data(**fields, ncon=_mjx_ncon(native) if ncon is None else ncon, native=native)
+    ncon = _mjx_ncon(native) if ncon is None else ncon
+    return Data(**fields, ncon=ncon, native=native, model_fields=model_fields or {})
 
 
 def _mjx_ncon(native: mjx.Data) -> jax.Array:
@@ -520,6 +558,46 @@ def start(
     return {"qpos": qpos, "qvel": qvel, "mocap_pos": mocap_pos, "mocap_quat": mocap_quat}
 
 
+#: Fields of ``mjModel`` that a world may carry its own values of: dm_control writes them each
+#: episode, and nothing derived from them is recomputed when they change.
+MODEL_FIELDS = _ffi.MODEL_FIELDS
+
+
+def own_fields(
+    mj_model: structs.MjModel, values: Mapping[str, chex.Array] | None
+) -> dict[str, jax.Array]:
+    """A world's own values of model fields, checked, as float arrays shaped as the model's.
+
+    Raises:
+        ValueError: If a name is not one of ``MODEL_FIELDS``.
+    """
+    checked = {}
+    for name, value in (values or {}).items():
+        if name not in MODEL_FIELDS:
+            raise ValueError(
+                f"a world carries its own values of only {', '.join(MODEL_FIELDS)}, not {name}"
+            )
+        value = jnp.asarray(value, jnp.result_type(float))
+        chex.assert_shape(value, np.shape(getattr(mj_model, name)))
+        checked[name] = value
+    return checked
+
+
+def _where_fields(
+    done: jax.Array, fresh: dict[str, jax.Array], data: dict[str, jax.Array]
+) -> dict[str, jax.Array]:
+    """The model fields ``fresh`` if ``done``, else ``data``.
+
+    Raises:
+        ValueError: If the two worlds carry different model fields.
+    """
+    if fresh.keys() != data.keys():
+        raise ValueError(
+            f"a restart carries the model fields {sorted(fresh)}, the running world {sorted(data)}"
+        )
+    return {k: jnp.where(done, fresh[k], v) for k, v in data.items()}
+
+
 def _without_collisions(mj_model: structs.MjModel) -> structs.MjModel:
     """``mj_model``, or a copy whose geoms collide with nothing if it disables contacts or
     the constraint solver, under which C MuJoCo skips collisions."""
@@ -581,8 +659,10 @@ class Mjx:
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[mjx.Data]:
-        """Create forward-computed data at a start; see :func:`start`.
+        """Create forward-computed data at a start; see :func:`start`. ``model_fields``
+        gives the world its own values of fields of ``MODEL_FIELDS``.
 
         Copies the inputs, so that donating the result never deletes the caller's arrays.
         """
@@ -591,19 +671,21 @@ class Mjx:
         native = native.replace(
             **{name: jnp.array(value, native.qpos.dtype) for name, value in fields.items()}
         )
+        own = _mjx_fields(self, own_fields(self.mj_model, model_fields))
         with _FULL_PRECISION():
-            return _mjx_view(mjx.forward(self.model, native))
+            return _mjx_view(mjx.forward(_with_fields(self.model, own), native), None, own)
 
     def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
+        model = _with_fields(self.model, data.model_fields)
         with _FULL_PRECISION():
-            native = _mjx_step(self.model, data.native, ctrl, nstep)
+            native = _mjx_step(model, data.native, ctrl, nstep)
             if self.contact_forces:
-                native = mjx.rne_postconstraint(self.model, native)
+                native = mjx.rne_postconstraint(model, native)
             if self.step1:
-                native = _mjx_step1(self.model, native)
-        return _mjx_view(native)
+                native = _mjx_step1(model, native)
+        return _mjx_view(native, None, data.model_fields)
 
     def replace(
         self,
@@ -713,33 +795,49 @@ class MjxWarp:
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[mjx.Data]:
-        """Create forward-computed data at a start; see :func:`start`.
+        """Create forward-computed data at a start; see :func:`start`. ``model_fields``
+        gives the world its own values of fields of ``MODEL_FIELDS`` that mujoco_warp
+        batches.
 
         Starts from a copy of the allocated buffers and of the inputs, so that donating
         the result never deletes them.
+
+        Raises:
+            ValueError: If mujoco_warp does not batch a field of ``model_fields``.
         """
         fields = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
         native = jax.tree.map(jnp.copy, self._blank).replace(
             **{name: jnp.array(value, jnp.float32) for name, value in fields.items()}
         )
-        return _mjx_view(mjx.forward(self.model, native))
+        from mujoco.mjx.warp import types as warp_types
+
+        own = _mjx_fields(self, own_fields(self.mj_model, model_fields))
+        for name in own:
+            if not warp_types._BATCH_DIM["Model"].get(name, False):
+                raise ValueError(
+                    f"MjxWarp cannot give each world its own {name}: mujoco_warp does not batch it"
+                )
+        return _mjx_view(mjx.forward(_with_fields(self.model, own), native), None, own)
 
     def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
         ctrl = jnp.asarray(ctrl, jnp.float32)
-        native = _mjx_step(self.model, data.native, ctrl, nstep)
-        return _mjx_view(self._step1(native) if self.step1 else native)
+        model = _with_fields(self.model, data.model_fields)
+        native = _mjx_step(model, data.native, ctrl, nstep)
+        native = self._step1(model, native) if self.step1 else native
+        return _mjx_view(native, None, data.model_fields)
 
-    def _step1(self, native: mjx.Data) -> mjx.Data:
+    def _step1(self, model: mjx.Model, native: mjx.Data) -> mjx.Data:
         """Data after ``mj_step1`` at the state of ``native``, which a step returned.
 
         Warp's ``forward`` recomputes every quantity at the state; the fields of
         ``_AFTER_STEP``, the acceleration-stage sensor readings, and the solver warm start
         of ``native`` are kept.
         """
-        before, after = _mjx_view(native), _mjx_view(mjx.forward(self.model, native))
+        before, after = _mjx_view(native), _mjx_view(mjx.forward(model, native))
         values = {name: getattr(before, name) for name in _AFTER_STEP}
         mask = _step1_sensors(self.mj_model)
         values["sensordata"] = jnp.where(mask, after.sensordata, before.sensordata)
@@ -790,6 +888,7 @@ class MjxWarp:
                 **dict.fromkeys(outer), _impl=native._impl.replace(**dict.fromkeys(inner))
             ),
             data.ncon,
+            data.model_fields,
         )
 
     def attach(self, data: Data[mjx.Data]) -> Data[mjx.Data]:
@@ -801,7 +900,8 @@ class MjxWarp:
         blank, native = self._blank, data.native
         values = {n: jnp.copy(getattr(blank, n)) for n in outer}
         impl = {n: jnp.copy(getattr(blank._impl, n)) for n in inner}
-        return _mjx_view(native.replace(**values, _impl=native._impl.replace(**impl)), data.ncon)
+        native = native.replace(**values, _impl=native._impl.replace(**impl))
+        return _mjx_view(native, data.ncon, data.model_fields)
 
     @functools.cached_property
     def _shared(self) -> tuple[frozenset[str], frozenset[str]]:
@@ -931,31 +1031,36 @@ class Mujoco:
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[jax.Array]:
-        """Create forward-computed data at a start; see :func:`start`."""
-        return self._call(
-            _INIT, tuple(start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values())
-        )
+        """Create forward-computed data at a start; see :func:`start`. ``model_fields``
+        gives the world its own values of fields of ``MODEL_FIELDS``."""
+        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
+        own = own_fields(self.mj_model, model_fields)
+        program = _ffi.Program(_INIT.calls, (*_INIT.inputs, *own))
+        data = self._call(program, (*fresh.values(), *own.values()))
+        return dataclasses.replace(data, model_fields=own)
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
-        return self._call(self._stepping(nstep), self._step_inputs(data, ctrl))
+        stepped = self._call(self._stepping(nstep, data), self._step_inputs(data, ctrl))
+        return dataclasses.replace(stepped, model_fields=data.model_fields)
 
-    def _stepping(self, nstep: int) -> _ffi.Program:
-        """The program of a step: ``nstep`` calls of ``mj_step``, then contact forces, then
-        ``mj_step1``, as asked."""
+    def _stepping(self, nstep: int, data: Data[jax.Array]) -> _ffi.Program:
+        """The program of a step of ``data``: ``nstep`` calls of ``mj_step``, then contact
+        forces, then ``mj_step1``, as asked, loading the world's model fields."""
         calls = (("mj_step", nstep),)
         if self.contact_forces:
             calls += (("mj_rnePostConstraint", 1),)
         if self.step1:
             calls += (("mj_step1", 1),)
-        return _ffi.Program(calls, _STEP_INPUTS)
+        return _ffi.Program(calls, (*_STEP_INPUTS, *data.model_fields))
 
     def _step_inputs(self, data: Data[jax.Array], ctrl: chex.Array) -> tuple[chex.Array, ...]:
-        """Arrays of the fields that a step loads, in the order of ``_STEP_INPUTS``."""
+        """Arrays of the fields that a step loads, in the order of its program."""
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
-        return (*state, data.native, ctrl)
+        return (*state, data.native, ctrl, *data.model_fields.values())
 
     def step_or_init(
         self,
@@ -968,16 +1073,24 @@ class Mujoco:
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[jax.Array]:
         """``init`` at the start if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``.
 
         Runs only the branch taken, in one ffi call.
+
+        Raises:
+            ValueError: If the start and ``data`` carry different model fields.
         """
         chex.assert_shape(done, ())
         chex.assert_shape(ctrl, (self.mj_model.nu,))
-        fresh = tuple(start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values())
-        inputs = self._step_inputs(data, ctrl)
-        return self._call(self._stepping(nstep), inputs, (done, _INIT, fresh))
+        fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat)
+        own = own_fields(self.mj_model, model_fields)
+        carried = _where_fields(done, own, data.model_fields)
+        init = _ffi.Program(_INIT.calls, (*_INIT.inputs, *own))
+        restart = (done, init, (*fresh.values(), *own.values()))
+        out = self._call(self._stepping(nstep, data), self._step_inputs(data, ctrl), restart)
+        return dataclasses.replace(out, model_fields=carried)
 
     def replace(
         self,
@@ -1009,12 +1122,14 @@ class Mujoco:
             name: jnp.where(done, getattr(fresh, name), getattr(data, name))
             for name in STATE + DERIVED
         }
-        return Data(**fields, native=jnp.where(done, fresh.native, data.native))
+        native = jnp.where(done, fresh.native, data.native)
+        own = _where_fields(done, fresh.model_fields, data.model_fields)
+        return Data(**fields, native=native, model_fields=own)
 
     def snapshot(self, data: Data[jax.Array]) -> Snapshot[jax.Array]:
         """The state that ``where`` restarts a world from: the fields and the warm start."""
         fields = {name: getattr(data, name) for name in STATE + DERIVED}
-        return Snapshot(**fields, native=data.native)
+        return Snapshot(**fields, native=data.native, model_fields=data.model_fields)
 
     @property
     def _version(self) -> str | None:
@@ -1058,7 +1173,7 @@ class Mujoco:
             other,
         )
         names = ["native" if name == "qacc_warmstart" else name for name in _ffi.OUTPUTS]
-        fields = dict(zip(names, outs, strict=True))
+        fields: dict[str, Any] = dict(zip(names, outs, strict=True))
         fields["ncon"] = fields["ncon"].astype(jnp.int32)
         return Data(**fields)
 

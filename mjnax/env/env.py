@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import chex
@@ -33,6 +33,7 @@ class Physics[Data, Snapshot = Any](Protocol):
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data: ...
     def step(self, data: Data, ctrl: chex.Array, nstep: int, /) -> Data: ...
     def replace(
@@ -66,6 +67,7 @@ class StepOrInit[Data](Protocol):
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data: ...
 
 
@@ -567,6 +569,7 @@ class _FusedPhysics:
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Any:
         """Step the world, or init it at its start if ``done``."""
         if self.data is not None:
@@ -580,6 +583,7 @@ class _FusedPhysics:
             qvel,
             mocap_pos=mocap_pos,
             mocap_quat=mocap_quat,
+            model_fields=model_fields,
         )
         return self.data
 

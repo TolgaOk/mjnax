@@ -76,6 +76,9 @@ OUTPUTS = (
     "ncon",
     "qacc_warmstart",
 )
+#: Fields of ``mjModel`` that a world may carry its own values of, which programs load into
+#: the thread's own copy of the model; nothing derived from them is recomputed.
+MODEL_FIELDS = ("hfield_data", "wrap_prm")
 FUNCTIONS = (
     "mj_copyModel",
     "mj_deleteModel",
@@ -118,7 +121,8 @@ class Program:
     Attributes:
         calls: MuJoCo functions of ``mjnax_functions()``, each with the times it runs,
             such as ``(("mj_step", 5), ("mj_step1", 1))``.
-        inputs: State fields of ``OUTPUTS``, loaded from the input arrays in their order.
+        inputs: State fields of ``OUTPUTS`` and fields of ``MODEL_FIELDS``, loaded from
+            the input arrays in their order.
     """
 
     calls: tuple[tuple[str, int], ...]
@@ -156,6 +160,9 @@ class _Native:
         lib.mjnax_outputs.restype = ctypes.c_char_p
         if lib.mjnax_outputs().decode().split(",") != list(OUTPUTS):
             raise RuntimeError("outputs differ from mjnax.env.native.OUTPUTS")
+        lib.mjnax_model_fields.restype = ctypes.c_char_p
+        if lib.mjnax_model_fields().decode().split(",") != list(MODEL_FIELDS):
+            raise RuntimeError("model fields differ from mjnax.env.native.MODEL_FIELDS")
         found = [getattr(mj, name, None) for name in FUNCTIONS]
         fns = [None if fn is None else ctypes.cast(fn, ctypes.c_void_p).value for fn in found]
         lib.mjnax_functions.restype = ctypes.c_char_p
@@ -469,13 +476,14 @@ def _encode(ctx: Context, program: Program) -> tuple[tuple[int, ...], tuple[int,
     for name, _ in program.calls:
         if name not in ctx.functions:
             raise ValueError(f"programs call only {', '.join(ctx.functions)}, not {name}")
+    inputs = (*OUTPUTS, *MODEL_FIELDS)
     for name in program.inputs:
-        if name not in OUTPUTS:
-            raise ValueError(f"{name} is not a field of OUTPUTS")
+        if name not in inputs:
+            raise ValueError(f"{name} is not a field of OUTPUTS or MODEL_FIELDS")
     calls = tuple(
         n for name, times in program.calls for n in (ctx.functions.index(name), int(times))
     )
-    fields = tuple(OUTPUTS.index(name) for name in program.inputs)
+    fields = tuple(inputs.index(name) for name in program.inputs)
     error = ctypes.create_string_buffer(1024)
     status = ctx._lib.mjnax_check(
         (ctypes.c_int64 * len(calls))(*calls),

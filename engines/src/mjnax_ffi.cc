@@ -7,16 +7,20 @@
 // functions, and stores every field. A process-wide pool of native threads runs the
 // worlds, each on its own mjData, and writes straight into XLA buffers.
 //
-// Each thread's mjData last held another world, so four rules make a world's outputs
+// Each thread's mjData last held another world, so five rules make a world's outputs
 // depend on its inputs and program alone, as if it ran on a fresh mjData:
-//   1. A program loads only state fields (see kFields).
+//   1. A program loads only state fields (see kFields) and model fields (rule 5).
 //   2. A program calls a function only after computing the stage it needs (see
 //      MJNAX_FUNCTIONS), and every call runs at least once.
 //   3. The reset gives every field that a program neither loads nor computes its value in
 //      a reset world (see Reset).
 //   4. A model whose state outside the loaded fields changes as it steps is refused,
 //      since every call would drop that state (see Unsupported).
-// Decode checks rules 1 and 2, mjnax_acquire rule 4.
+//   5. A program loads only the model fields of kModelFields, which a world may carry its
+//      own values of. They go into the thread's own copy of the model, as a user writes
+//      mjModel between steps: nothing derived from them is recomputed. A field that an
+//      earlier world wrote and the program does not load is restored first (see Own).
+// Decode checks rules 1, 2, and 5, mjnax_acquire rule 4.
 //
 // A call fails, as on a MuJoCo error, if MuJoCo warns in any world (see kWarnings): it then
 // changed the physics to carry on, resetting a world whose state went bad, dropping
@@ -202,6 +206,36 @@ const Field kFields[] = {
 };
 constexpr int kNumFields = sizeof(kFields) / sizeof(kFields[0]);
 
+// Fields of mjModel that a world may carry its own values of (rule 5), in this order:
+// Python's MODEL_FIELDS, read from mjnax_model_fields(). A program names one by kNumFields
+// plus its index here. Each is one that dm_control writes every episode without recomputing
+// anything: the coefficients of point_mass's fixed tendons and quadruped's terrain heights.
+struct ModelField {
+  const char* name;
+  int (*count)(const mjModel*);
+  float* (*floats)(const mjModel*);   // the field, if MuJoCo stores it in float
+  mjtNum* (*nums)(const mjModel*);    // the field, if MuJoCo stores it in mjtNum
+};
+
+const ModelField kModelFields[] = {
+    {"hfield_data", [](const mjModel* m) -> int { return m->nhfielddata; },
+     [](const mjModel* m) -> float* { return m->hfield_data; }, nullptr},
+    {"wrap_prm", [](const mjModel* m) -> int { return m->nwrap; }, nullptr,
+     [](const mjModel* m) -> mjtNum* { return m->wrap_prm; }},
+};
+constexpr int kNumModelFields = sizeof(kModelFields) / sizeof(kModelFields[0]);
+constexpr int kNumInputs = kNumFields + kNumModelFields;
+static_assert(kNumModelFields <= 32, "Own::written holds one bit per model field");
+
+// Elements per world of input field ``field``, a field of mjData or of mjModel.
+int Count(int field, const mjModel* m) {
+  return field < kNumFields ? kFields[field].count(m) : kModelFields[field - kNumFields].count(m);
+}
+
+const char* Name(int field) {
+  return field < kNumFields ? kFields[field].name : kModelFields[field - kNumFields].name;
+}
+
 // MuJoCo's warnings, each a change MuJoCo made to the physics to carry on, by their value in
 // this release; MuJoCo 4.1 dropped mjWARN_VGEOMFULL, which shifts the others. The
 // static_assert fails to compile a release with a warning this table does not name.
@@ -245,8 +279,9 @@ struct Program {
   int function[kMaxCalls] = {};
   int64_t repeat[kMaxCalls] = {};
   int ninputs = 0;
-  int field[kNumFields] = {};
+  int field[kNumInputs] = {};
   int first = 0;
+  uint32_t model = 0;  // one bit per model field it loads
 };
 
 // Decode ``calls`` (pairs of function index and repeat) and ``fields`` (field indices)
@@ -277,20 +312,22 @@ std::string Decode(const int64_t* calls, size_t ncalls, const int64_t* fields, s
     program.function[k] = static_cast<int>(function);
     program.repeat[k] = repeat;
   }
-  if (nfields > static_cast<size_t>(kNumFields)) return "mjnax: a program loads too many fields";
-  bool seen[kNumFields] = {};
+  if (nfields > static_cast<size_t>(kNumInputs)) return "mjnax: a program loads too many fields";
+  bool seen[kNumInputs] = {};
   program.ninputs = static_cast<int>(nfields);
   for (size_t k = 0; k < nfields; ++k) {
     int64_t field = fields[k];
-    if (field < 0 || field >= kNumFields) {
-      return "mjnax: field " + std::to_string(field) + " is not one of mjnax_outputs()";
+    if (field < 0 || field >= kNumInputs) {
+      return "mjnax: field " + std::to_string(field) +
+             " is not one of mjnax_outputs() or mjnax_model_fields()";
     }
-    if (kFields[field].derived) {
+    if (field < kNumFields && kFields[field].derived) {
       return std::string("mjnax: a program loads only state fields, not ") + kFields[field].name;
     }
-    if (seen[field]) return std::string("mjnax: a program loads ") + kFields[field].name + " twice";
+    if (seen[field]) return std::string("mjnax: a program loads ") + Name(field) + " twice";
     seen[field] = true;
     program.field[k] = static_cast<int>(field);
+    if (field >= kNumFields) program.model |= 1u << (field - kNumFields);
   }
   program.first = first;
   return "";
@@ -334,9 +371,17 @@ std::string Unsupported(const mjModel* m) {
 
 // ------------------------------------------------------------------ context
 
+// A worker's own copy of the model, for programs that load model fields, and which of
+// them a world wrote into it.
+struct Own {
+  mjModel* model = nullptr;
+  uint32_t written = 0;
+};
+
 struct Context {
   mjModel* model = nullptr;
   std::vector<mjData*> scratch;  // one per worker, made by that worker
+  std::vector<Own> own;          // one per worker, made by that worker if a program needs it
   int64_t owners = 0;
   // Integration state of a reset mjData; restoring it resets a world exactly, since every
   // other mjData field is a function of it. Empty where that does not hold: on MuJoCo 2,
@@ -346,6 +391,9 @@ struct Context {
   ~Context() {
     for (mjData* d : scratch) {
       if (d != nullptr) g_api->delete_data(d);
+    }
+    for (Own& o : own) {
+      if (o.model != nullptr) g_api->delete_model(o.model);
     }
     if (model != nullptr) g_api->delete_model(model);
   }
@@ -438,6 +486,7 @@ struct Job {
   Program main;
   Program alternative;  // run where the leading flag buffer is nonzero, if ``branch``
   bool branch = false;
+  uint32_t model = 0;  // model fields that either program loads
   int64_t size = 0;    // worlds
   int64_t chunk = 1;   // worlds per grab
   int workers = 1;     // participating, caller included
@@ -506,6 +555,37 @@ void Store(const mjData* d, const mjModel* m, const Field& f, T* dst) {
   for (int j = 0; j < n; ++j) dst[j] = static_cast<T>(src[j]);
 }
 
+// Write model field ``f`` of one world into ``m``, a worker's own copy.
+template <typename T>
+void LoadModel(const mjModel* m, const ModelField& f, const T* src) {
+  int n = f.count(m);
+  if (f.floats != nullptr) {
+    float* dst = f.floats(m);
+    for (int j = 0; j < n; ++j) dst[j] = static_cast<float>(src[j]);
+  } else {
+    mjtNum* dst = f.nums(m);
+    for (int j = 0; j < n; ++j) dst[j] = static_cast<mjtNum>(src[j]);
+  }
+}
+
+// Prepare a worker's own model for a program that loads the model fields ``loads`` (rule
+// 5): give back the shared model's values of those an earlier world wrote and this
+// program does not load, since another program of the same model may not carry them.
+void Restore(const mjModel* shared, Own& own, uint32_t loads) {
+  uint32_t stale = own.written & ~loads;
+  for (int j = 0; j < kNumModelFields; ++j) {
+    if (((stale >> j) & 1u) == 0) continue;
+    const ModelField& f = kModelFields[j];
+    int n = f.count(shared);
+    if (f.floats != nullptr) {
+      std::memcpy(f.floats(own.model), f.floats(shared), sizeof(float) * n);
+    } else {
+      std::memcpy(f.nums(own.model), f.nums(shared), sizeof(mjtNum) * n);
+    }
+  }
+  own.written = loads;
+}
+
 // Reset scratch data as a world (rule 3): restore the integration state, as mj_resetData
 // does, and zero the warnings and every derived field. The data last held another world,
 // so without this a field that a program neither loads nor computes would return that
@@ -552,17 +632,27 @@ bool Warned(const mjData* d, int64_t i, mjtNum time) {
 // runs the same steps: pick the program (the alternative where its flag is nonzero),
 // reset the scratch data as a world, load the program's fields from row ``i`` of its
 // input buffers, call each function ``repeat`` times, fail if MuJoCo warned, and store
-// every field into row ``i`` of the outputs. Returns whether the world succeeded.
+// every field into row ``i`` of the outputs. A program that loads model fields runs on the
+// worker's own copy of the model, ``own``. Returns whether the world succeeded.
 template <typename T>
-bool World(const Job& job, mjData* d, int64_t i) {
+bool World(const Job& job, mjData* d, Own& own, int64_t i) {
   const mjModel* m = job.ctx->model;
   const T* const* in = reinterpret_cast<const T* const*>(job.in);
   T* const* out = reinterpret_cast<T* const*>(job.out);
   const Program& program = job.branch && in[0][i] != T(0) ? job.alternative : job.main;
+  if (program.model != 0) {
+    Restore(m, own, program.model);
+    m = own.model;
+  }
   Reset(job.ctx, d);
   for (int k = 0; k < program.ninputs; ++k) {
-    const Field& f = kFields[program.field[k]];
-    Load(d, m, f, in[program.first + k] + i * f.count(m));
+    int field = program.field[k];
+    const T* src = in[program.first + k] + i * Count(field, m);
+    if (field < kNumFields) {
+      Load(d, m, kFields[field], src);
+    } else {
+      LoadModel(m, kModelFields[field - kNumFields], src);
+    }
   }
   mjtNum time = d->time;
   for (int k = 0; k < program.ncalls; ++k) {
@@ -577,7 +667,7 @@ bool World(const Job& job, mjData* d, int64_t i) {
   return true;
 }
 
-bool RunWorld(const Job& job, mjData* d, int64_t i) {
+bool RunWorld(const Job& job, mjData* d, Own& own, int64_t i) {
   std::jmp_buf buf;
   std::jmp_buf* prev_jmp = tls_jmp;
   tls_jmp = &buf;
@@ -586,7 +676,7 @@ bool RunWorld(const Job& job, mjData* d, int64_t i) {
 #endif
   volatile bool ok = true;
   if (setjmp(buf) == 0) {
-    ok = job.f64 ? World<double>(job, d, i) : World<float>(job, d, i);
+    ok = job.f64 ? World<double>(job, d, own, i) : World<float>(job, d, own, i);
   } else {
     ok = false;
   }
@@ -606,10 +696,12 @@ void RunChunks(Job& job, int worker) {
   Context* ctx = job.ctx;
   mjData*& d = ctx->scratch[worker];
   if (d == nullptr) d = g_api->make_data(ctx->model);
-  if (d == nullptr) {
+  Own& own = ctx->own[worker];
+  if (job.model != 0 && own.model == nullptr) own.model = g_api->copy_model(nullptr, ctx->model);
+  if (d == nullptr || (job.model != 0 && own.model == nullptr)) {
     job.failed = true;
     std::lock_guard<std::mutex> lock(job.error_mu);
-    if (job.error.empty()) job.error = "mj_makeData failed";
+    if (job.error.empty()) job.error = d == nullptr ? "mj_makeData failed" : "mj_copyModel failed";
     return;
   }
   while (!job.failed.load(std::memory_order_relaxed)) {
@@ -617,7 +709,7 @@ void RunChunks(Job& job, int worker) {
     if (first >= job.size) break;
     int64_t last = std::min(first + job.chunk, job.size);
     for (int64_t i = first; i < last; ++i) {
-      if (!RunWorld(job, d, i)) {
+      if (!RunWorld(job, d, own, i)) {
         job.failed = true;
         std::lock_guard<std::mutex> lock(job.error_mu);
         if (job.error.empty()) job.error = tls_error;
@@ -671,11 +763,13 @@ std::string RunBatch(Context* ctx, const Program& main, const Program* alternati
   Pool* pool = GetPool();
   std::lock_guard<std::mutex> batch(pool->batch);
   if (static_cast<int>(ctx->scratch.size()) < pool->size) ctx->scratch.resize(pool->size, nullptr);
+  if (static_cast<int>(ctx->own.size()) < pool->size) ctx->own.resize(pool->size);
   Job job;
   job.ctx = ctx;
   job.main = main;
   job.branch = alternative != nullptr;
   if (alternative != nullptr) job.alternative = *alternative;
+  job.model = main.model | (alternative != nullptr ? alternative->model : 0u);
   job.size = size;
   job.f64 = f64;
   job.in = in;
@@ -700,7 +794,7 @@ std::string RunBatch(Context* ctx, const Program& main, const Program* alternati
 //   alternative_inputs   is nonzero; empty if there is none
 // The buffers, each with the batch on axis 0:
 //   inputs   [flag, alternative's fields..., program's fields...] with an alternative,
-//            else [program's fields...]
+//            else [program's fields...]; a field is one of mjData or of mjModel
 //   outputs  every field of kFields, in order
 using Ints = ffi::Span<const int64_t>;
 
@@ -733,7 +827,7 @@ ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_
     return ffi::Error::InvalidArgument("mjnax: wrong number of buffers");
   }
 
-  std::array<const void*, 1 + 2 * kNumFields> in{};
+  std::array<const void*, 1 + 2 * kNumInputs> in{};
   std::array<void*, kNumFields> out{};
   ffi::DataType dtype = ffi::DataType::INVALID;
   int64_t size = -1;
@@ -753,9 +847,9 @@ ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_
     if (branch && k == 0) {
       count = 1;
     } else if (k < first) {
-      count = kFields[other.field[k - 1]].count(m);
+      count = Count(other.field[k - 1], m);
     } else {
-      count = kFields[main.field[k - first]].count(m);
+      count = Count(main.field[k - first], m);
     }
     if (!check(buf->element_type(), buf->element_count(), count)) {
       return ffi::Error::InvalidArgument("mjnax: input buffer does not match the model");
@@ -818,6 +912,19 @@ MJNAX_EXPORT const char* mjnax_outputs() {
     for (int k = 0; k < kNumFields; ++k) {
       if (k) s += ",";
       s += kFields[k].name;
+    }
+    return s;
+  }();
+  return names.c_str();
+}
+
+// Names of the model fields that programs may load, in order, comma separated.
+MJNAX_EXPORT const char* mjnax_model_fields() {
+  static std::string names = [] {
+    std::string s;
+    for (int k = 0; k < kNumModelFields; ++k) {
+      if (k) s += ",";
+      s += kModelFields[k].name;
     }
     return s;
   }();

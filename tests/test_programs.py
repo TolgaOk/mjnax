@@ -91,6 +91,8 @@ def test_programs_call_four_functions_in_this_order():
         ((("mj_forward", 1),), ("qpos", "xpos"), "loads only state fields, not xpos"),
         ((("mj_forward", 1),), ("qpos", "qpos"), "loads qpos twice"),
         ((("mj_forward", 1),), ("velocity",), "velocity is not a field"),
+        ((("mj_forward", 1),), ("qpos", "wrap_prm", "wrap_prm"), "loads wrap_prm twice"),
+        ((("mj_forward", 1),), ("body_mass",), "body_mass is not a field of OUTPUTS or"),
         ((("mj_step", 1),) * 17, STEP_INPUTS, "at most 16"),
     ],
 )

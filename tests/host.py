@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import chex
@@ -63,8 +64,12 @@ class HostMujoco(Mujoco):
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[jax.Array]:
-        """Create forward-computed data at a start, as the backend's ``init`` does."""
+        """Create forward-computed data at a start, as the backend's ``init`` does, without
+        model fields of its own."""
+        if model_fields:
+            raise NotImplementedError("the host reference runs the model's own fields")
         fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values()
         return self._on_host(self._world_init, 0, *(jnp.asarray(x) for x in fresh))
 
@@ -84,8 +89,11 @@ class HostMujoco(Mujoco):
         *,
         mocap_pos: chex.Array | None = None,
         mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[jax.Array]:
         """``init`` at the start if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``."""
+        if model_fields:
+            raise NotImplementedError("the host reference runs the model's own fields")
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         flag = jnp.asarray(done, jnp.result_type(float))
         fresh = start(self.mj_model, qpos, qvel, mocap_pos, mocap_quat).values()
