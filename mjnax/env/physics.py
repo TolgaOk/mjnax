@@ -763,6 +763,10 @@ class Mujoco:
         RuntimeError: When tracing a step if the ffi library cannot run: it is not
             built, or a user callback or handler is set in MuJoCo. When lowering for a
             platform other than the CPU.
+        jax.errors.JaxRuntimeError: When a call runs, on a MuJoCo error in any world, or
+            if MuJoCo warns in any world, naming the warning and the world: MuJoCo then
+            changed the physics to carry on, resetting a world whose state went bad,
+            dropping contacts or constraints, or ignoring a bad control.
     """
 
     solvers: ClassVar[frozenset[enums.mjtSolver]] = frozenset(enums.mjtSolver.__members__.values())

@@ -172,7 +172,7 @@ for _ in range(6):
     except Exception:
         pass
 qpos = np.asarray(model.qpos0).copy()
-qpos[2::7] = 0.09
+qpos[2] = 0.09  # one box on the floor: its contacts fit in the arena, so MuJoCo does not warn
 native = init(jnp.asarray(qpos), qvel)
 python = jax.jit(host(small).init)(jnp.asarray(qpos), qvel)
 same = all(np.array_equal(a, b) for a, b in zip(jax.tree.leaves(native), jax.tree.leaves(python)))

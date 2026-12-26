@@ -17,6 +17,10 @@
 //   4. A model whose state outside the loaded fields changes as it steps is refused,
 //      since every call would drop that state (see Unsupported).
 // Decode checks rules 1 and 2, mjnax_acquire rule 4.
+//
+// A call fails, as on a MuJoCo error, if MuJoCo warns in any world (see kWarnings): it then
+// changed the physics to carry on, resetting a world whose state went bad, dropping
+// contacts or constraints, or ignoring a bad control, and the outputs would hide it.
 
 #include <mujoco/mujoco.h>
 
@@ -195,6 +199,28 @@ const Field kFields[] = {
     MJNAX_FIELD(qacc_warmstart, m->nv),
 };
 constexpr int kNumFields = sizeof(kFields) / sizeof(kFields[0]);
+
+// MuJoCo's warnings, each a change MuJoCo made to the physics to carry on, by their value in
+// this release; MuJoCo 4.1 dropped mjWARN_VGEOMFULL, which shifts the others. The
+// static_assert fails to compile a release with a warning this table does not name.
+struct Warning {
+  int value;
+  const char* name;
+};
+
+#define MJNAX_WARNING(name) Warning{name, #name}
+const Warning kWarnings[] = {
+    MJNAX_WARNING(mjWARN_INERTIA),    MJNAX_WARNING(mjWARN_CONTACTFULL),
+    MJNAX_WARNING(mjWARN_CNSTRFULL),
+#if mjVERSION_HEADER < 410
+    MJNAX_WARNING(mjWARN_VGEOMFULL),
+#endif
+    MJNAX_WARNING(mjWARN_BADQPOS),    MJNAX_WARNING(mjWARN_BADQVEL),
+    MJNAX_WARNING(mjWARN_BADQACC),    MJNAX_WARNING(mjWARN_BADCTRL),
+};
+#undef MJNAX_WARNING
+static_assert(sizeof(kWarnings) / sizeof(kWarnings[0]) == mjNWARNING,
+              "kWarnings must name every warning of this MuJoCo release");
 
 // ------------------------------------------------------------------ program
 
@@ -433,9 +459,9 @@ void ErrorHandler(const mjLogMessage* msg) {
     return;
   }
   if (msg->func != nullptr) {
-    std::snprintf(tls_error, sizeof(tls_error), "%s: %s", msg->func, msg->subject);
+    std::snprintf(tls_error, sizeof(tls_error), "MuJoCo error: %s: %s", msg->func, msg->subject);
   } else {
-    std::snprintf(tls_error, sizeof(tls_error), "%s", msg->subject);
+    std::snprintf(tls_error, sizeof(tls_error), "MuJoCo error: %s", msg->subject);
   }
   std::longjmp(*tls_jmp, 1);
 }
@@ -447,7 +473,7 @@ void ErrorHandler(const char* msg) {
     std::fprintf(stderr, "ERROR: %s\n", msg);
     std::exit(EXIT_FAILURE);
   }
-  std::snprintf(tls_error, sizeof(tls_error), "%s", msg);
+  std::snprintf(tls_error, sizeof(tls_error), "MuJoCo error: %s", msg);
   std::longjmp(*tls_jmp, 1);
 }
 #endif
@@ -495,14 +521,29 @@ void Reset(const Context* ctx, mjData* d) {
   }
 }
 
+// Write why world ``i``, which started its call at ``time``, fails if MuJoCo warned in it;
+// returns whether it did. The reset zeroed the counts, so they are the world's own.
+bool Warned(const mjData* d, int64_t i, mjtNum time) {
+  for (const Warning& w : kWarnings) {
+    if (d->warning[w.value].number > 0) {
+      std::snprintf(tls_error, sizeof(tls_error),
+                    "MuJoCo warning in world %lld, from time %.17g: %s (info %d)",
+                    static_cast<long long>(i), static_cast<double>(time), w.name,
+                    static_cast<int>(d->warning[w.value].lastinfo));
+      return true;
+    }
+  }
+  return false;
+}
+
 // One world, in a frame without objects that need destruction, since an error
 // longjmps out of MuJoCo back to the setjmp in RunWorld. Whatever the program, a world
-// runs the same four steps: pick the program (the alternative where its flag is
-// nonzero), reset the scratch data as a world, load the program's fields from
-// row ``i`` of its input buffers, call each function ``repeat`` times, and store every
-// field into row ``i`` of the outputs.
+// runs the same steps: pick the program (the alternative where its flag is nonzero),
+// reset the scratch data as a world, load the program's fields from row ``i`` of its
+// input buffers, call each function ``repeat`` times, fail if MuJoCo warned, and store
+// every field into row ``i`` of the outputs. Returns whether the world succeeded.
 template <typename T>
-void World(const Job& job, mjData* d, int64_t i) {
+bool World(const Job& job, mjData* d, int64_t i) {
   const mjModel* m = job.ctx->model;
   const T* const* in = reinterpret_cast<const T* const*>(job.in);
   T* const* out = reinterpret_cast<T* const*>(job.out);
@@ -512,14 +553,17 @@ void World(const Job& job, mjData* d, int64_t i) {
     const Field& f = kFields[program.field[k]];
     Load(d, m, f, in[program.first + k] + i * f.count(m));
   }
+  mjtNum time = d->time;
   for (int k = 0; k < program.ncalls; ++k) {
     Function function = g_api->functions[program.function[k]];
     for (int64_t s = 0; s < program.repeat[k]; ++s) function(m, d);
   }
+  if (Warned(d, i, time)) return false;
   for (int k = 0; k < kNumFields; ++k) {
     const Field& f = kFields[k];
     Store(d, m, f, out[k] + i * f.count(m));
   }
+  return true;
 }
 
 bool RunWorld(const Job& job, mjData* d, int64_t i) {
@@ -531,11 +575,7 @@ bool RunWorld(const Job& job, mjData* d, int64_t i) {
 #endif
   volatile bool ok = true;
   if (setjmp(buf) == 0) {
-    if (job.f64) {
-      World<double>(job, d, i);
-    } else {
-      World<float>(job, d, i);
-    }
+    ok = job.f64 ? World<double>(job, d, i) : World<float>(job, d, i);
   } else {
     ok = false;
   }
@@ -558,7 +598,7 @@ void RunChunks(Job& job, int worker) {
   if (d == nullptr) {
     job.failed = true;
     std::lock_guard<std::mutex> lock(job.error_mu);
-    if (job.error.empty()) job.error = "mjnax: mj_makeData failed";
+    if (job.error.empty()) job.error = "mj_makeData failed";
     return;
   }
   while (!job.failed.load(std::memory_order_relaxed)) {
@@ -614,7 +654,7 @@ void Pool::Run(Job* current) {
 }
 
 // Run ``main``, or ``alternative`` where the leading flag buffer is nonzero if one is given,
-// on ``size`` worlds on the pool; returns the first MuJoCo error, or "".
+// on ``size`` worlds on the pool; returns why the first failing world failed, or "".
 std::string RunBatch(Context* ctx, const Program& main, const Program* alternative, int64_t size,
                      bool f64, const void* const* in, void* const* out) {
   Pool* pool = GetPool();
@@ -724,7 +764,7 @@ ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_
 
   std::string error = RunBatch(ctx.get(), main, branch ? &other : nullptr, size,
                                dtype == ffi::DataType::F64, in.data(), out.data());
-  if (!error.empty()) return ffi::Error::Internal("mjnax: MuJoCo error: " + error);
+  if (!error.empty()) return ffi::Error::Internal("mjnax: " + error);
   return ffi::Error::Success();
 }
 
@@ -936,7 +976,7 @@ MJNAX_EXPORT int mjnax_acquire(int64_t key_hi, int64_t key_lo, const mjModel* mo
 // Run a program without XLA, on float64 buffers in the handler's order; for tests.
 // ``calls`` holds ``ncalls`` integers, pairs of function index and repeat, and ``fields``
 // the ``nfields`` input field indices. Returns 0, 1 if the context is unknown, 2 on a
-// MuJoCo error, or 3 if the program is malformed.
+// MuJoCo error or warning, or 3 if the program is malformed.
 MJNAX_EXPORT int mjnax_run_batch(int64_t key_hi, int64_t key_lo, const int64_t* calls,
                                  int64_t ncalls, const int64_t* fields, int64_t nfields,
                                  int64_t size, const void* const* in, void* const* out) {

@@ -9,6 +9,7 @@ alone or in another order.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from pathlib import Path
 from typing import Any
@@ -213,6 +214,34 @@ def test_every_world_steps_as_it_would_alone(version, tmp_path):
                 ours[i], np.asarray(getattr(alone[i], name))[0], err_msg=f"{name} of world {i}"
             )
     np.testing.assert_array_equal(np.asarray(batch.cfrc_ext)[np.asarray(done)], 0.0)
+
+
+@pytest.mark.parametrize("version", [None, *SHIPPED])
+def test_a_world_whose_state_goes_bad_fails_the_call(version, tmp_path):
+    """MuJoCo resets a world whose velocity is not a number and warns; the call fails,
+    naming the warning and the world, instead of returning the reset world."""
+    sim, n = boxes(version, tmp_path), 4
+    with jax.enable_x64(True):
+        qpos = jnp.tile(jnp.array([0, 0, 0.3, 1, 0, 0, 0]), (n, 10))
+        qpos = qpos.at[:, 0::7].set(jnp.arange(10, dtype=float))
+        data = jax.vmap(sim.init)(qpos, jnp.zeros((n, 60)))
+        step = jax.jit(jax.vmap(lambda d: sim.step(d, jnp.zeros(0), 5)))
+        bad = dataclasses.replace(data, qvel=data.qvel.at[2, 7].set(jnp.nan))
+        with pytest.raises(
+            Exception, match=r"MuJoCo warning in world 2, from time 0: mjWARN_BADQVEL"
+        ):
+            jax.block_until_ready(step(bad))
+        after = step(data)
+    assert np.isfinite(np.asarray(after.qpos)).all() and (np.asarray(after.time) > 0).all()
+
+
+def test_a_bad_control_fails_the_call():
+    """MuJoCo ignores a control that is not a number and warns; the call fails."""
+    sim, _ = sim_and_context()
+    with jax.enable_x64(True):
+        data = sim.init(jnp.asarray(model().qpos0), jnp.zeros(model().nv))
+        with pytest.raises(Exception, match="MuJoCo warning in world 0.*mjWARN_BADCTRL"):
+            jax.block_until_ready(sim.step(data, jnp.array([jnp.nan]), 1))
 
 
 BODY = '<worldbody><body><joint name="j" type="hinge"/><geom size=".1"/></body></worldbody>'
