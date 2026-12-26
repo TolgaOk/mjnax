@@ -8,7 +8,7 @@ import functools
 import math
 import multiprocessing
 from collections.abc import Iterator
-from typing import cast
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -31,7 +31,7 @@ SUITE = {
     "dmc/WalkerRun": ("walker", "run"),
 }
 NAMES = [recipe.name for recipe in dmc.RECIPES]
-STEPS = 300
+LONG = 10_000
 WARP = functools.partial(physics.MjxWarp, naconmax=256, njmax=128)
 
 
@@ -59,22 +59,43 @@ def test_spec_matches_dm_control(name, reference):
     assert env.spec.max_eps_len == math.ceil(float(ref["limit"]))
 
 
+def first_difference(ours: np.ndarray, theirs: np.ndarray) -> int | None:
+    """The first step at which two per-step records differ in any bit, or ``None``."""
+    ours, theirs = np.asarray(ours), np.asarray(theirs).reshape(np.shape(ours))
+    differ = (ours != theirs).reshape(len(ours), -1).any(axis=1)
+    return int(np.flatnonzero(differ)[0]) if differ.any() else None
+
+
+@pytest.mark.parametrize("hold", [1, 20], ids=["uniform", "held"])
 @pytest.mark.parametrize("name", NAMES)
-def test_trajectory_matches_dm_control_bitwise_on_mujoco(name, reference):
-    """Start from dm_control's state and warm start after a reset, then step both."""
-    ref = reference.submit(rollout, *SUITE[name], 0, STEPS).result()
+def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, reference):
+    """From dm_control's state and warm start after a reset, ten episodes' worth of steps
+    without a time limit: the state after every step, which determines every later step,
+    and the observation match bit for bit. Actions are drawn every step, or held for 20
+    steps for larger motions."""
+    ref = reference.submit(rollout, *SUITE[name], 0, LONG, hold, math.inf).result()
     with jax.enable_x64(True):
-        env = mjnax.env.make(name)
+        env = mjnax.env.make(name, time_limit=math.inf)
         data = env.physics.init(jnp.asarray(ref["qpos"]), jnp.asarray(ref["qvel"]))
         state = env.State(data=dataclasses.replace(data, native=jnp.asarray(ref["warmstart"])))
         np.testing.assert_array_equal(env.obs(state), ref["obs0"])
-        step = jax.jit(env.step)
         key = jax.random.key(0)
-        for t, act in enumerate(ref["act"]):
-            out, state = step(key, jnp.asarray(act), state)
-            np.testing.assert_array_equal(out.nobs, ref["obs"][t], err_msg=f"step {t}")
-            np.testing.assert_allclose(out.rew, ref["rew"][t], rtol=1e-12, atol=1e-12)
-            assert not bool(out.term)
+
+        def body(s: Any, act: jax.Array) -> tuple[Any, tuple[jax.Array, ...]]:
+            out, s = env.step(key, act, s)
+            d = s.data
+            return s, (out.nobs, out.rew, out.term, d.qpos, d.qvel, d.act, d.time, d.native)
+
+        records = jax.jit(lambda s, a: jax.lax.scan(body, s, a)[1])(state, jnp.asarray(ref["act"]))
+    obs, rew, term, *states = (np.asarray(x) for x in records)
+    assert not term.any()
+    names = ("qpos_t", "qvel_t", "act_t", "time_t", "warmstart_t")
+    for label, ours in zip(names, states, strict=True):
+        step = first_difference(ours, ref[label])
+        assert step is None, f"{label} first differs at step {step} of {LONG}"
+    step = first_difference(obs, ref["obs"])
+    assert step is None, f"the observation first differs at step {step} of {LONG}"
+    np.testing.assert_allclose(rew, ref["rew"], rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("name", NAMES)

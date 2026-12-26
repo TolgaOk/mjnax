@@ -9,27 +9,40 @@ from __future__ import annotations
 import numpy as np
 
 
-def rollout(domain: str, task: str, seed: int, steps: int) -> dict[str, np.ndarray]:
-    """A rollout of uniformly random actions from a reset, with the start's full state.
+def rollout(
+    domain: str, task: str, seed: int, steps: int, hold: int = 1, time_limit: float | None = None
+) -> dict[str, np.ndarray]:
+    """A rollout of uniformly random actions from a reset, with the full state of every step.
+
+    Args:
+        domain: dm_control domain.
+        task: Task of the domain.
+        seed: Seed of the task and of the actions.
+        steps: Control steps.
+        hold: Control steps that each drawn action is held for.
+        time_limit: Episode duration in seconds, or ``None`` for the task's own.
 
     Returns:
         The start's ``qpos``, ``qvel``, and solver ``warmstart``; the first observation
-        ``obs0``; the actions ``act``, observations ``obs``, rewards ``rew``, and discounts
-        ``discount`` of each step; the action bounds ``low`` and ``high``; the control
+        ``obs0``; the actions ``act``, observations ``obs``, rewards ``rew``, discounts
+        ``discount``, and states after each step (``qpos_t``, ``qvel_t``, ``act_t``,
+        ``time_t``, ``warmstart_t``); the action bounds ``low`` and ``high``; the control
         timestep ``dt``; and the step limit ``limit``.
     """
     from dm_control import suite
 
+    task_kwargs: dict[str, object] = {"random": seed}
+    if time_limit is not None:
+        task_kwargs["time_limit"] = time_limit
     env = suite.load(
-        domain,
-        task,
-        task_kwargs={"random": seed},
-        environment_kwargs={"flat_observation": True},
+        domain, task, task_kwargs=task_kwargs, environment_kwargs={"flat_observation": True}
     )
     first = env.reset()
     data = env.physics.data
     spec = env.action_spec()
-    acts = np.random.default_rng(seed).uniform(spec.minimum, spec.maximum, (steps, *spec.shape))
+    draws = -(-steps // hold)
+    acts = np.random.default_rng(seed).uniform(spec.minimum, spec.maximum, (draws, *spec.shape))
+    acts = np.repeat(acts, hold, axis=0)[:steps]
     out: dict[str, np.ndarray] = {
         "qpos": data.qpos.copy(),
         "qvel": data.qvel.copy(),
@@ -41,13 +54,19 @@ def rollout(domain: str, task: str, seed: int, steps: int) -> dict[str, np.ndarr
         "dt": np.asarray(env.control_timestep()),
         "limit": np.asarray(env._step_limit),
     }
-    obs, rew, discount = [], [], []
+    names = ("obs", "rew", "discount", "qpos_t", "qvel_t", "act_t", "time_t", "warmstart_t")
+    records: dict[str, list] = {name: [] for name in names}
     for act in acts:
         step = env.step(act)
-        obs.append(step.observation["observations"].copy())
-        rew.append(step.reward)
-        discount.append(step.discount)
-    return out | {"obs": np.asarray(obs), "rew": np.asarray(rew), "discount": np.asarray(discount)}
+        records["obs"].append(step.observation["observations"].copy())
+        records["rew"].append(step.reward)
+        records["discount"].append(step.discount)
+        records["qpos_t"].append(data.qpos.copy())
+        records["qvel_t"].append(data.qvel.copy())
+        records["act_t"].append(data.act.copy())
+        records["time_t"].append(data.time)
+        records["warmstart_t"].append(data.qacc_warmstart.copy())
+    return out | {name: np.asarray(values) for name, values in records.items()}
 
 
 def resets(domain: str, task: str, count: int) -> np.ndarray:
