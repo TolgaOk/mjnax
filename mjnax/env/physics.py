@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 DERIVED = (
     "xpos",
     "xmat",
+    "xquat",
     "xipos",
     "xanchor",
     "geom_xpos",
@@ -89,6 +90,7 @@ INTEGRATION = (
 STEP1 = (
     "xpos",
     "xmat",
+    "xquat",
     "xipos",
     "xanchor",
     "geom_xpos",
@@ -145,6 +147,7 @@ class Data[N]:
         mocap_quat: Orientations of mocap bodies ``(nmocap, 4)``.
         xpos: Body frame positions ``(nbody, 3)``.
         xmat: Body frame orientations ``(nbody, 3, 3)``.
+        xquat: Body frame orientations as unit quaternions ``(nbody, 4)``.
         xipos: Body centers of mass ``(nbody, 3)``.
         xanchor: Joint anchor positions ``(njnt, 3)``.
         geom_xpos: Geom positions ``(ngeom, 3)``.
@@ -172,6 +175,7 @@ class Data[N]:
     mocap_quat: jax.Array
     xpos: jax.Array
     xmat: jax.Array
+    xquat: jax.Array
     xipos: jax.Array
     xanchor: jax.Array
     geom_xpos: jax.Array
@@ -215,6 +219,7 @@ class Snapshot[N]:
     mocap_quat: jax.Array
     xpos: jax.Array
     xmat: jax.Array
+    xquat: jax.Array
     xipos: jax.Array
     xanchor: jax.Array
     geom_xpos: jax.Array

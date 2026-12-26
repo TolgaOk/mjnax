@@ -59,6 +59,7 @@ OUTPUTS = (
     "mocap_quat",
     "xpos",
     "xmat",
+    "xquat",
     "xipos",
     "xanchor",
     "geom_xpos",

@@ -183,6 +183,7 @@ const Field kFields[] = {
     MJNAX_FIELD(mocap_quat, 4 * m->nmocap),
     MJNAX_DERIVED(xpos, 3 * m->nbody),
     MJNAX_DERIVED(xmat, 9 * m->nbody),
+    MJNAX_DERIVED(xquat, 4 * m->nbody),
     MJNAX_DERIVED(xipos, 3 * m->nbody),
     MJNAX_DERIVED(xanchor, 3 * m->njnt),
     MJNAX_DERIVED(geom_xpos, 3 * m->ngeom),
