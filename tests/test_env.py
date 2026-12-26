@@ -221,6 +221,38 @@ def test_init_checks_mocap_shapes(backend):
         phys.init(qpos, qvel, mocap_quat=jnp.zeros(4))
 
 
+def _dot_precisions(jaxpr: Any) -> list[Any]:
+    """Precisions of every matrix product in ``jaxpr`` and the jaxprs nested in it."""
+    found = []
+    for eqn in jaxpr.eqns:
+        if eqn.primitive.name == "dot_general":
+            found.append(eqn.params["precision"])
+        for value in eqn.params.values():
+            for item in value if isinstance(value, tuple | list) else (value,):
+                inner = getattr(item, "jaxpr", item)
+                if hasattr(inner, "eqns"):
+                    found += _dot_precisions(inner)
+    return found
+
+
+def test_mjx_runs_its_physics_at_full_matmul_precision():
+    """JAX would compute float32 products on GPUs in TF32, with 10 mantissa bits, which
+    turns dmc/Swimmer15 NaN within a step."""
+    mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+    phys = physics.Mjx(mj_model, contact_forces=True, step1=True)
+    qpos, qvel = jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv)
+    data = phys.init(qpos, qvel)
+    jaxprs = [
+        jax.make_jaxpr(phys.init)(qpos, qvel),
+        jax.make_jaxpr(lambda d: phys.step(d, jnp.zeros(mj_model.nu), 2))(data),
+    ]
+    highest = (jax.lax.Precision.HIGHEST, jax.lax.Precision.HIGHEST)
+    for jaxpr in jaxprs:
+        precisions = _dot_precisions(jaxpr.jaxpr)
+        assert precisions
+        assert all(p == highest for p in precisions), set(map(str, precisions))
+
+
 def test_mjx_matches_mujoco_in_float64():
     with jax.enable_x64(True):
         mj_model = physics.load(ASSET)

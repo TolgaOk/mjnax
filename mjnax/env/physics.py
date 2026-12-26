@@ -347,6 +347,12 @@ def _check_solver(mj_model: structs.MjModel, backend: Any) -> None:
         )
 
 
+#: Matrix products at full precision for MJX's JAX implementation, applied as it is traced.
+#: On GPUs, JAX computes float32 products in TF32 by default, keeping 10 mantissa bits,
+#: which MuJoCo's physics does not survive: dmc/Swimmer15 turns NaN within a step.
+_FULL_PRECISION = functools.partial(jax.default_matmul_precision, "highest")
+
+
 def _mjx_step(model: mjx.Model, native: mjx.Data, ctrl: chex.Array, nstep: int) -> mjx.Data:
     """Hold ``ctrl`` for ``nstep`` MJX steps.
 
@@ -585,16 +591,18 @@ class Mjx:
         native = native.replace(
             **{name: jnp.array(value, native.qpos.dtype) for name, value in fields.items()}
         )
-        return _mjx_view(mjx.forward(self.model, native))
+        with _FULL_PRECISION():
+            return _mjx_view(mjx.forward(self.model, native))
 
     def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
         chex.assert_shape(ctrl, (self.mj_model.nu,))
-        native = _mjx_step(self.model, data.native, ctrl, nstep)
-        if self.contact_forces:
-            native = mjx.rne_postconstraint(self.model, native)
-        if self.step1:
-            native = _mjx_step1(self.model, native)
+        with _FULL_PRECISION():
+            native = _mjx_step(self.model, data.native, ctrl, nstep)
+            if self.contact_forces:
+                native = mjx.rne_postconstraint(self.model, native)
+            if self.step1:
+                native = _mjx_step1(self.model, native)
         return _mjx_view(native)
 
     def replace(
