@@ -10,7 +10,13 @@ import numpy as np
 
 
 def rollout(
-    domain: str, task: str, seed: int, steps: int, hold: int = 1, time_limit: float | None = None
+    domain: str,
+    task: str,
+    seed: int,
+    steps: int,
+    hold: int = 1,
+    time_limit: float | None = None,
+    mocap: tuple[str, ...] = (),
 ) -> dict[str, np.ndarray]:
     """A rollout of uniformly random actions from a reset, with the full state of every step.
 
@@ -21,10 +27,12 @@ def rollout(
         steps: Control steps.
         hold: Control steps that each drawn action is held for.
         time_limit: Episode duration in seconds, or ``None`` for the task's own.
+        mocap: Names of the world bodies, geoms, or sites that the port carries in mocap
+            bodies, in the order of its mocap bodies.
 
     Returns:
-        The start's ``qpos``, ``qvel``, solver ``warmstart``, and ``target`` position, if
-        the task moves a target in the world; the first observation
+        The start's ``qpos``, ``qvel``, solver ``warmstart``, and the poses of ``mocap``
+        in ``mocap_pos`` and ``mocap_quat``; the first observation
         ``obs0``; the actions ``act``, observations ``obs``, rewards ``rew``, discounts
         ``discount``, and states after each step (``qpos_t``, ``qvel_t``, ``act_t``,
         ``time_t``, ``warmstart_t``); the action bounds ``low`` and ``high``; the control
@@ -50,7 +58,7 @@ def rollout(
         "qpos": data.qpos.copy(),
         "qvel": data.qvel.copy(),
         "warmstart": data.qacc_warmstart.copy(),
-        "target": _target(env.physics),
+        **_poses(env.physics, mocap),
         "obs0": first.observation["observations"].copy(),
         "act": acts,
         "low": np.asarray(spec.minimum, float),
@@ -73,23 +81,33 @@ def rollout(
     return out | {name: np.asarray(values) for name, values in records.items()}
 
 
-def _target(physics: object) -> np.ndarray:
-    """World position of the world body, geom, or site named "target" that tasks move each
-    episode, or zeros if there is none."""
+def _poses(physics: object, names: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """World poses of the world bodies, geoms, or sites ``names`` that tasks move each
+    episode: ``mocap_pos (len(names), 3)`` and ``mocap_quat (len(names), 4)``. A geom or
+    site keeps its orientation within the body the port moves it into, whose own is the
+    identity."""
     from mujoco import _enums as enums
     from mujoco import _functions as functions
 
     model = physics.model  # ty: ignore[unresolved-attribute]
-    kinds = (
-        (enums.mjtObj.mjOBJ_BODY, model.body_pos, model.body_parentid),
-        (enums.mjtObj.mjOBJ_GEOM, model.geom_pos, model.geom_bodyid),
-        (enums.mjtObj.mjOBJ_SITE, model.site_pos, model.site_bodyid),
-    )
-    for kind, positions, bodies in kinds:
-        index = functions.mj_name2id(model.ptr, kind, "target")
-        if index >= 0 and bodies[index] == 0:
-            return positions[index].copy()
-    return np.zeros(3)
+    pos, quat = np.zeros((len(names), 3)), np.tile([1.0, 0.0, 0.0, 0.0], (len(names), 1))
+    for k, name in enumerate(names):
+        body = functions.mj_name2id(model.ptr, enums.mjtObj.mjOBJ_BODY, name)
+        if body >= 0 and model.body_parentid[body] == 0:
+            pos[k], quat[k] = model.body_pos[body], model.body_quat[body]
+            continue
+        kinds = (
+            (enums.mjtObj.mjOBJ_GEOM, model.geom_pos, model.geom_bodyid),
+            (enums.mjtObj.mjOBJ_SITE, model.site_pos, model.site_bodyid),
+        )
+        found = [
+            positions[index]
+            for kind, positions, bodies in kinds
+            if (index := functions.mj_name2id(model.ptr, kind, name)) >= 0 and bodies[index] == 0
+        ]
+        assert found, f"the world has no body, geom, or site named {name!r}"
+        pos[k] = found[0]
+    return {"mocap_pos": pos, "mocap_quat": quat}
 
 
 def resets(domain: str, task: str, count: int) -> np.ndarray:

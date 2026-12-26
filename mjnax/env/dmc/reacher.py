@@ -64,11 +64,12 @@ class ReacherEasy:
         distance, at rest."""
         kq, ka, kr = jrd.split(key, 3)
         mj_model = phys.mj_model
-        data = phys.init(_common.limited_and_rotational(kq, mj_model), jnp.zeros(mj_model.nv))
+        start = _common.rest(mj_model)._replace(qpos=_common.limited_and_rotational(kq, mj_model))
         angle = jrd.uniform(ka, (), minval=0, maxval=2 * jnp.pi)
         radius = jrd.uniform(kr, (), minval=0.05, maxval=0.20)
-        target = data.mocap_pos.at[0, 0].set(radius * jnp.sin(angle))
-        return phys.replace(data, mocap_pos=target.at[0, 1].set(radius * jnp.cos(angle)))
+        target = start.mocap_pos.at[0, 0].set(radius * jnp.sin(angle))
+        target = target.at[0, 1].set(radius * jnp.cos(angle))
+        return _common.init(phys, start._replace(mocap_pos=target))
 
     def obs(self, data: Data, /) -> jax.Array:
         """Positions, the target from the fingertip, and velocities."""
@@ -127,11 +128,12 @@ class ReacherHard:
         distance, at rest."""
         kq, ka, kr = jrd.split(key, 3)
         mj_model = phys.mj_model
-        data = phys.init(_common.limited_and_rotational(kq, mj_model), jnp.zeros(mj_model.nv))
+        start = _common.rest(mj_model)._replace(qpos=_common.limited_and_rotational(kq, mj_model))
         angle = jrd.uniform(ka, (), minval=0, maxval=2 * jnp.pi)
         radius = jrd.uniform(kr, (), minval=0.05, maxval=0.20)
-        target = data.mocap_pos.at[0, 0].set(radius * jnp.sin(angle))
-        return phys.replace(data, mocap_pos=target.at[0, 1].set(radius * jnp.cos(angle)))
+        target = start.mocap_pos.at[0, 0].set(radius * jnp.sin(angle))
+        target = target.at[0, 1].set(radius * jnp.cos(angle))
+        return _common.init(phys, start._replace(mocap_pos=target))
 
     def obs(self, data: Data, /) -> jax.Array:
         """Positions, the target from the fingertip, and velocities."""

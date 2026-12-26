@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+from collections.abc import Callable
 from typing import ClassVar
 
 import jax
@@ -82,6 +83,13 @@ def _reward(mj_model: structs.MjModel, data: Data, move_speed: float) -> jax.Arr
     return small_control * standing * upright * (5 * move + 1) / 6
 
 
+def _randomized(
+    mj_model: structs.MjModel,
+) -> Callable[[jax.Array, _common.Start], _common.Start]:
+    """An attempt that draws the joint angles with dm_control's joint randomizer."""
+    return lambda key, start: start._replace(qpos=_common.limited_and_rotational(key, mj_model))
+
+
 @dataclasses.dataclass(frozen=True)
 class HumanoidStand:
     """Stand a humanoid up; ``dmc/HumanoidStand``.
@@ -114,9 +122,7 @@ class HumanoidStand:
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Joints drawn by dm_control's joint randomizer until nothing touches."""
-        return _common.collision_free(
-            phys, key, lambda k: _common.limited_and_rotational(k, phys.mj_model)
-        )
+        return _common.init(phys, _common.collision_free(phys, key, _randomized(phys.mj_model)))
 
     def obs(self, data: Data, /) -> jax.Array:
         """dm_control's flat observation."""
@@ -167,9 +173,7 @@ class HumanoidWalk:
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Joints drawn by dm_control's joint randomizer until nothing touches."""
-        return _common.collision_free(
-            phys, key, lambda k: _common.limited_and_rotational(k, phys.mj_model)
-        )
+        return _common.init(phys, _common.collision_free(phys, key, _randomized(phys.mj_model)))
 
     def obs(self, data: Data, /) -> jax.Array:
         """dm_control's flat observation."""
@@ -220,9 +224,7 @@ class HumanoidRun:
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Joints drawn by dm_control's joint randomizer until nothing touches."""
-        return _common.collision_free(
-            phys, key, lambda k: _common.limited_and_rotational(k, phys.mj_model)
-        )
+        return _common.init(phys, _common.collision_free(phys, key, _randomized(phys.mj_model)))
 
     def obs(self, data: Data, /) -> jax.Array:
         """dm_control's flat observation."""
@@ -273,9 +275,7 @@ class HumanoidRunPureState:
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Joints drawn by dm_control's joint randomizer until nothing touches."""
-        return _common.collision_free(
-            phys, key, lambda k: _common.limited_and_rotational(k, phys.mj_model)
-        )
+        return _common.init(phys, _common.collision_free(phys, key, _randomized(phys.mj_model)))
 
     def obs(self, data: Data, /) -> jax.Array:
         """dm_control's flat observation."""

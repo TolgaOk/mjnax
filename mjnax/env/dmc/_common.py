@@ -6,7 +6,7 @@ import functools
 import math
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 from xml.etree import ElementTree
 
 import jax
@@ -193,32 +193,59 @@ def limited_and_rotational(key: jax.Array, mj_model: structs.MjModel) -> jax.Arr
     return qpos
 
 
-def collision_free(
-    phys: Physics[Data], key: jax.Array, draw: Callable[[jax.Array], jax.Array]
-) -> Data:
-    """Data at rest at the first positions from ``draw`` at which nothing touches.
+class Start(NamedTuple):
+    """The fields of ``mjData`` that dm_control's resets write before the forward pass.
 
-    dm_control redraws until ``ncon`` is zero after a forward pass. The loop carries each
-    world's key, positions, and whether they touch, never the data, whose buffers the
-    worlds of a batch may share; the data of the accepted positions is made once more.
+    Attributes:
+        qpos: Positions ``(nq,)``.
+        qvel: Velocities ``(nv,)``.
+        mocap_pos: Positions of the mocap bodies ``(nmocap, 3)``.
+        mocap_quat: Orientations of the mocap bodies ``(nmocap, 4)``.
     """
-    nv = phys.mj_model.nv
 
-    def touching(qpos: jax.Array) -> jax.Array:
-        return phys.init(qpos, jnp.zeros(nv)).ncon > 0
+    qpos: jax.Array
+    qvel: jax.Array
+    mocap_pos: jax.Array
+    mocap_quat: jax.Array
 
-    def redraw(
-        carry: tuple[jax.Array, jax.Array, jax.Array],
-    ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        key, _, _ = carry
+
+def rest(mj_model: structs.MjModel) -> Start:
+    """The start of reset data: reference positions, at rest, mocap bodies at their poses
+    in the model."""
+    fields = physics.start(mj_model, mj_model.qpos0, np.zeros(mj_model.nv))
+    return Start(**{name: jnp.asarray(value) for name, value in fields.items()})
+
+
+def init(phys: Physics[Data], start: Start) -> Data:
+    """Forward-computed data at ``start``."""
+    return phys.init(start.qpos, start.qvel, mocap_pos=start.mocap_pos, mocap_quat=start.mocap_quat)
+
+
+def collision_free(
+    phys: Physics[Data], key: jax.Array, attempt: Callable[[jax.Array, Start], Start]
+) -> Start:
+    """The first start that ``attempt`` writes at which nothing touches.
+
+    dm_control writes each attempt into the same data and accepts it once ``ncon`` is
+    zero after a forward pass. ``attempt`` takes a key and the start of the attempt before,
+    the first from reset data, and returns its own; what it leaves keeps that value, as in
+    dm_control. The loop carries each world's key, start, and whether it touches, never
+    data, whose buffers the worlds of a batch may share.
+    """
+
+    def touching(start: Start) -> jax.Array:
+        return init(phys, start).ncon > 0
+
+    def redraw(carry: tuple[jax.Array, Start, jax.Array]) -> tuple[jax.Array, Start, jax.Array]:
+        key, start, _ = carry
         key, sub = jrd.split(key)
-        qpos = draw(sub)
-        return key, qpos, touching(qpos)
+        start = attempt(sub, start)
+        return key, start, touching(start)
 
     key, sub = jrd.split(key)
-    first = draw(sub)
-    _, qpos, _ = jax.lax.while_loop(lambda c: c[2], redraw, (key, first, touching(first)))
-    return phys.init(qpos, jnp.zeros(nv))
+    first = attempt(sub, rest(phys.mj_model))
+    _, start, _ = jax.lax.while_loop(lambda c: c[2], redraw, (key, first, touching(first)))
+    return start
 
 
 def sensor(mj_model: structs.MjModel, data: Data, name: str) -> jax.Array:

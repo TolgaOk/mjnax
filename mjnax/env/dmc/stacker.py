@@ -66,22 +66,21 @@ class _Stack:
         """Random arm angles and box poses at rest, redrawn until nothing touches, and the
         target at a random height of the stack and a random horizontal position."""
         mj_model = phys.mj_model
-        kd, kh, kx = jrd.split(key, 3)
-
-        def draw(k: jax.Array) -> jax.Array:
-            ka, kb = jrd.split(k)
-            qpos = _arm.angles(ka, mj_model, jnp.asarray(mj_model.qpos0))
-            low = jnp.tile(jnp.asarray([0.1, 0.0, 0.0]), self.n_boxes)
-            high = jnp.tile(jnp.asarray([0.3, 2 * jnp.pi, 0.7]), self.n_boxes)
-            boxes = jrd.uniform(kb, (3 * self.n_boxes,), minval=low, maxval=high)
-            return qpos.at[self._box_qpos(mj_model, "qpos")].set(boxes)
-
-        data = _common.collision_free(phys, kd, draw)
         size = float(mj_model.geom_size[mj_model.geom("target").id, 0])
-        height = 2 * jrd.randint(kh, (), 0, self.n_boxes) + 1
-        x = jrd.uniform(kx, (), minval=-0.37, maxval=0.37)
-        mocap_pos = jnp.asarray(mj_model.body("target").pos).at[2].set(size * height).at[0].set(x)
-        return phys.replace(data, mocap_pos=mocap_pos[None])
+        low = jnp.tile(jnp.asarray([0.1, 0.0, 0.0]), self.n_boxes)
+        high = jnp.tile(jnp.asarray([0.3, 2 * jnp.pi, 0.7]), self.n_boxes)
+
+        def attempt(k: jax.Array, start: _common.Start) -> _common.Start:
+            ka, kh, kx, kb = jrd.split(k, 4)
+            qpos = _arm.angles(ka, mj_model, start.qpos)
+            height = 2 * jrd.randint(kh, (), 0, self.n_boxes) + 1
+            x = jrd.uniform(kx, (), minval=-0.37, maxval=0.37)
+            target = start.mocap_pos.at[0, 2].set(size * height).at[0, 0].set(x)
+            boxes = jrd.uniform(kb, (3 * self.n_boxes,), minval=low, maxval=high)
+            qpos = qpos.at[self._box_qpos(mj_model, "qpos")].set(boxes)
+            return start._replace(qpos=qpos, mocap_pos=target)
+
+        return _common.init(phys, _common.collision_free(phys, key, attempt))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""

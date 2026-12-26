@@ -100,14 +100,12 @@ class _Swimmer:
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Random joint angles and heading, at rest, and a target within 2, or 0.3 with
         probability 0.2, along each horizontal axis."""
+        mj_model = phys.mj_model
         kq, kc, kt = jrd.split(key, 3)
-        data = phys.init(
-            _common.limited_and_rotational(kq, phys.mj_model), jnp.zeros(phys.mj_model.nv)
-        )
+        start = _common.rest(mj_model)._replace(qpos=_common.limited_and_rotational(kq, mj_model))
         box = jnp.where(jrd.uniform(kc, ()) < 0.2, 0.3, 2.0)
         xy = jrd.uniform(kt, (2,), minval=-box, maxval=box)
-        mocap_pos = jnp.asarray(phys.mj_model.body("target").pos).at[:2].set(xy)
-        return phys.replace(data, mocap_pos=mocap_pos[None])
+        return _common.init(phys, start._replace(mocap_pos=start.mocap_pos.at[0, :2].set(xy)))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""

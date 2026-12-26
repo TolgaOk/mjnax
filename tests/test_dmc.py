@@ -129,6 +129,12 @@ def test_model_matches_dm_control_byte_for_byte(name, reference):
     assert saved(mj_model) == reference.submit(model, *SUITE[name]).result()
 
 
+def mocap_names(mj_model: Any) -> tuple[str, ...]:
+    """Names of the mocap bodies, in the order of their poses in the data."""
+    bodies = sorted((int(mj_model.body_mocapid[b]), b) for b in range(mj_model.nbody))
+    return tuple(mj_model.body(b).name for mocap, b in bodies if mocap >= 0)
+
+
 def first_difference(ours: np.ndarray, theirs: np.ndarray) -> int | None:
     """The first step at which two per-step records differ in any bit, or ``None``."""
     ours, theirs = np.asarray(ours), np.asarray(theirs).reshape(np.shape(ours))
@@ -143,12 +149,16 @@ def test_long_trajectories_match_dm_control_bitwise_on_mujoco(name, hold, refere
     without a time limit: the state after every step, which determines every later step,
     and the observation match bit for bit. Actions are drawn every step, or held for 20
     steps for larger motions."""
-    ref = reference.submit(rollout, *SUITE[name], 0, LONG, hold, math.inf).result()
+    mocap = mocap_names(mjnax.env.registry.recipe(name).mj_model)
+    ref = reference.submit(rollout, *SUITE[name], 0, LONG, hold, math.inf, mocap).result()
     with jax.enable_x64(True):
         env = mjnax.env.make(name, time_limit=math.inf)
-        data = env.physics.init(jnp.asarray(ref["qpos"]), jnp.asarray(ref["qvel"]))
-        if env.physics.mj_model.nmocap:
-            data = env.physics.replace(data, mocap_pos=jnp.asarray(ref["target"])[None])
+        data = env.physics.init(
+            jnp.asarray(ref["qpos"]),
+            jnp.asarray(ref["qvel"]),
+            mocap_pos=jnp.asarray(ref["mocap_pos"]),
+            mocap_quat=jnp.asarray(ref["mocap_quat"]),
+        )
         state = env.State(data=dataclasses.replace(data, native=jnp.asarray(ref["warmstart"])))
         first = np.asarray(env.obs(state))
         exact = np.ones(first.shape[0], bool)

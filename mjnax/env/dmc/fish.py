@@ -137,7 +137,6 @@ class FishSwim:
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """A random orientation, tail and fin angles, and target position, at rest."""
         kp, kx, ky, kz = jrd.split(key, 4)
-        data = phys.init(_pose(phys.mj_model, kp), jnp.zeros(phys.mj_model.nv))
         target = jnp.stack(
             [
                 jrd.uniform(kx, (), minval=-0.4, maxval=0.4),
@@ -145,7 +144,8 @@ class FishSwim:
                 jrd.uniform(kz, (), minval=0.1, maxval=0.3),
             ]
         )
-        return phys.replace(data, mocap_pos=target[None])
+        qpos, qvel = _pose(phys.mj_model, kp), jnp.zeros(phys.mj_model.nv)
+        return phys.init(qpos, qvel, mocap_pos=target[None])
 
     def obs(self, data: Data, /) -> jax.Array:
         """Tail and fin angles, uprightness, the target from the mouth, and velocities."""

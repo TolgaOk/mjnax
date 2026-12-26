@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+from collections.abc import Callable
 from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
 import jax.random as jrd
+import numpy as np
+from mujoco import _functions as functions
 from mujoco import _specs as specs
 from mujoco import _structs as structs
 
@@ -59,12 +62,27 @@ def _turn_reset(phys: Physics[Data], key: jax.Array) -> Data:
     drawn by dm_control's joint randomizer until nothing touches."""
     mj_model = phys.mj_model
     kt, kq = jrd.split(key)
-    data = _common.collision_free(phys, kq, lambda k: _common.limited_and_rotational(k, mj_model))
+    start = _common.collision_free(phys, kq, _randomized(mj_model))
     angle = jrd.uniform(kt, (), minval=-jnp.pi, maxval=jnp.pi)
-    hinge = data.xanchor[mj_model.joint("hinge").id]
+    hinge = _hinge_anchor(mj_model)
     radius = float(mj_model.geom_size[mj_model.geom("cap1").id].sum())
-    target = data.mocap_pos.at[0, 0].set(hinge[0] + radius * jnp.sin(angle))
-    return phys.replace(data, mocap_pos=target.at[0, 2].set(hinge[2] + radius * jnp.cos(angle)))
+    target = start.mocap_pos.at[0, 0].set(hinge[0] + radius * jnp.sin(angle))
+    target = target.at[0, 2].set(hinge[2] + radius * jnp.cos(angle))
+    return _common.init(phys, start._replace(mocap_pos=target))
+
+
+def _randomized(
+    mj_model: structs.MjModel,
+) -> Callable[[jax.Array, _common.Start], _common.Start]:
+    """An attempt that draws the joint angles with dm_control's joint randomizer."""
+    return lambda key, start: start._replace(qpos=_common.limited_and_rotational(key, mj_model))
+
+
+def _hinge_anchor(mj_model: structs.MjModel) -> np.ndarray:
+    """World position of the spinner's hinge, which no joint moves."""
+    mj_data = structs.MjData(mj_model)
+    functions.mj_kinematics(mj_model, mj_data)
+    return np.array(mj_data.xanchor[mj_model.joint("hinge").id])
 
 
 def _obs(mj_model: structs.MjModel, data: Data) -> jax.Array:
@@ -109,9 +127,7 @@ class FingerSpin:
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """Joint angles drawn by dm_control's joint randomizer until nothing touches."""
-        return _common.collision_free(
-            phys, key, lambda k: _common.limited_and_rotational(k, phys.mj_model)
-        )
+        return _common.init(phys, _common.collision_free(phys, key, _randomized(phys.mj_model)))
 
     def obs(self, data: Data, /) -> jax.Array:
         """Joint angles, the tip's position, velocities, and touches."""

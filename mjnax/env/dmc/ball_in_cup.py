@@ -22,12 +22,12 @@ def _reset(phys: Physics[Data], key: jax.Array) -> Data:
     mj_model = phys.mj_model
     x, z = (int(mj_model.jnt_qposadr[mj_model.joint(name).id]) for name in ("ball_x", "ball_z"))
 
-    def draw(key: jax.Array) -> jax.Array:
+    def attempt(key: jax.Array, start: _common.Start) -> _common.Start:
         kx, kz = jrd.split(key)
-        qpos = jnp.asarray(mj_model.qpos0).at[x].set(jrd.uniform(kx, (), minval=-0.2, maxval=0.2))
-        return qpos.at[z].set(jrd.uniform(kz, (), minval=0.2, maxval=0.5))
+        qpos = start.qpos.at[x].set(jrd.uniform(kx, (), minval=-0.2, maxval=0.2))
+        return start._replace(qpos=qpos.at[z].set(jrd.uniform(kz, (), minval=0.2, maxval=0.5)))
 
-    return _common.collision_free(phys, key, draw)
+    return _common.init(phys, _common.collision_free(phys, key, attempt))
 
 
 def _in_target(mj_model: structs.MjModel, data: Data) -> jax.Array:
