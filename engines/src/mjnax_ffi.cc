@@ -150,7 +150,7 @@ Api* g_api = nullptr;  // leaked; set once
 
 // ------------------------------------------------------------- field table
 
-enum class Kind { kArray, kTime };
+enum class Kind { kArray, kTime, kCount };
 
 struct Field {
   const char* name;
@@ -196,6 +196,7 @@ const Field kFields[] = {
     MJNAX_DERIVED(qfrc_actuator, m->nv),
     MJNAX_DERIVED(qfrc_constraint, m->nv),
     MJNAX_DERIVED(sensordata, m->nsensordata),
+    Field{"ncon", Kind::kCount, nullptr, [](const mjModel*) -> int { return 1; }, true},
     MJNAX_FIELD(qacc_warmstart, m->nv),
 };
 constexpr int kNumFields = sizeof(kFields) / sizeof(kFields[0]);
@@ -496,6 +497,10 @@ void Store(const mjData* d, const mjModel* m, const Field& f, T* dst) {
     dst[0] = static_cast<T>(d->time);
     return;
   }
+  if (f.kind == Kind::kCount) {
+    dst[0] = static_cast<T>(d->ncon);
+    return;
+  }
   const mjtNum* src = d->*(f.member);
   for (int j = 0; j < n; ++j) dst[j] = static_cast<T>(src[j]);
 }
@@ -517,7 +522,12 @@ void Reset(const Context* ctx, mjData* d) {
 #endif
   }
   for (const Field& f : kFields) {
-    if (f.derived) std::memset(d->*(f.member), 0, sizeof(mjtNum) * f.count(m));
+    if (!f.derived) continue;
+    if (f.kind == Kind::kCount) {
+      d->ncon = 0;
+    } else {
+      std::memset(d->*(f.member), 0, sizeof(mjtNum) * f.count(m));
+    }
   }
 }
 

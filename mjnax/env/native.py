@@ -72,6 +72,7 @@ OUTPUTS = (
     "qfrc_actuator",
     "qfrc_constraint",
     "sensordata",
+    "ncon",
     "qacc_warmstart",
 )
 FUNCTIONS = (

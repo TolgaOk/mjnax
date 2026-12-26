@@ -35,9 +35,20 @@ int64_t Index(const char* name) {
   return -1;
 }
 
+// Index of a field, or -1.
+int64_t FieldIndex(const char* name) {
+  for (int k = 0; k < kNumFields; ++k) {
+    if (std::strcmp(kFields[k].name, name) == 0) return k;
+  }
+  return -1;
+}
+
 // A step: mj_step five times, then mj_rnePostConstraint, after loading the state fields.
 const int64_t kCalls[] = {Index("mj_step"), 5, Index("mj_rnePostConstraint"), 1};
-const int64_t kInputs[] = {0, 1, 2, 4, 5, 6, 22, 3};  // qpos qvel act time mocap warmstart ctrl
+const int64_t kInputs[] = {FieldIndex("qpos"),       FieldIndex("qvel"),
+                           FieldIndex("act"),        FieldIndex("time"),
+                           FieldIndex("mocap_pos"),  FieldIndex("mocap_quat"),
+                           FieldIndex("qacc_warmstart"), FieldIndex("ctrl")};
 constexpr int kNumInputs = sizeof(kInputs) / sizeof(kInputs[0]);
 
 struct Batch {

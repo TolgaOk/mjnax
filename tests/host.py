@@ -126,7 +126,8 @@ class HostMujoco(Mujoco):
             return Data(**fields)
 
         out = jax.pure_callback(batched, shapes, *bits, vmap_method="broadcast_all")
-        return jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
+        data = jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
+        return dataclasses.replace(data, ncon=data.ncon.astype(jnp.int32))
 
     def _export(self, mj_data: Any, out: dict[str, np.ndarray], i: int) -> None:
         """Copy host data into row ``i`` of the batch arrays."""

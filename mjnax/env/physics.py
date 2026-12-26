@@ -62,6 +62,7 @@ DERIVED = (
     "qfrc_actuator",
     "qfrc_constraint",
     "sensordata",
+    "ncon",
 )
 STATE = ("qpos", "qvel", "act", "ctrl", "time", "mocap_pos", "mocap_quat")
 #: Fields of C MuJoCo's integration state (``mjSTATE_INTEGRATION``): everything a step
@@ -96,6 +97,7 @@ STEP1 = (
     "subtree_com",
     "cinert",
     "cvel",
+    "ncon",
 )
 #: Fields of ``DERIVED`` that ``mj_step1`` leaves at the last physics step, besides the
 #: readings of acceleration-stage sensors in ``sensordata``.
@@ -156,6 +158,7 @@ class Data[N]:
         qfrc_actuator: Actuator forces ``(nv,)``.
         qfrc_constraint: Constraint forces ``(nv,)``.
         sensordata: Sensor readings ``(nsensordata,)``.
+        ncon: Number of contacts, MuJoCo's ``ncon``, an ``int32`` scalar.
         native: Backend payload.
     """
 
@@ -181,6 +184,7 @@ class Data[N]:
     qfrc_actuator: jax.Array
     qfrc_constraint: jax.Array
     sensordata: jax.Array
+    ncon: jax.Array
     native: N
 
 
@@ -223,6 +227,7 @@ class Snapshot[N]:
     qfrc_actuator: jax.Array
     qfrc_constraint: jax.Array
     sensordata: jax.Array
+    ncon: jax.Array
     native: N
 
 
@@ -351,7 +356,7 @@ def _mjx_replace(data: Data[mjx.Data], state: dict[str, chex.Array]) -> Data[mjx
     """Write copies of state fields into MJX data without recomputing derived quantities."""
     native = data.native
     values = {k: jnp.array(v, getattr(native, k).dtype) for k, v in state.items()}
-    return _mjx_view(native.replace(**values))
+    return _mjx_view(native.replace(**values), data.ncon)
 
 
 def _state(
@@ -385,23 +390,69 @@ def _mjx_where(
     native = data.native
     public = native.__dataclass_fields__
     rest = {f.name: getattr(fresh.native, f.name) for f in dataclasses.fields(MjxIntegration)}
-    values = {name: getattr(fresh, name) for name in STATE + DERIVED} | rest
+    values = {name: getattr(fresh, name) for name in _VIEWED} | rest
     outer = {n: jnp.where(done, v, getattr(native, n)) for n, v in values.items() if n in public}
     inner = {
         n: jnp.where(done, v, getattr(native._impl, n))
         for n, v in values.items()
         if n not in public
     }
-    return _mjx_view(native.replace(**outer, _impl=native._impl.replace(**inner)))
+    native = native.replace(**outer, _impl=native._impl.replace(**inner))
+    return _mjx_view(native, jnp.where(done, fresh.ncon, data.ncon))
 
 
-def _mjx_view(native: mjx.Data) -> Data[mjx.Data]:
-    """Expose MJX data of any implementation through the common view."""
+#: Fields of the view that MJX data holds by name; ``ncon`` is counted from its contacts.
+_VIEWED = tuple(name for name in STATE + DERIVED if name != "ncon")
+
+
+def _mjx_view(native: mjx.Data, ncon: jax.Array | None = None) -> Data[mjx.Data]:
+    """Expose MJX data of any implementation through the common view.
+
+    Args:
+        native: MJX data.
+        ncon: Its number of contacts, if known; counted from its contacts otherwise,
+            which data without its shared buffers lacks.
+    """
     public = native.__dataclass_fields__
-    fields = {
-        name: getattr(native if name in public else native._impl, name) for name in STATE + DERIVED
-    }
-    return Data(**fields, native=native)
+    fields = {name: getattr(native if name in public else native._impl, name) for name in _VIEWED}
+    return Data(**fields, ncon=_mjx_ncon(native) if ncon is None else ncon, native=native)
+
+
+def _mjx_ncon(native: mjx.Data) -> jax.Array:
+    """Number of contacts of MJX data, as MuJoCo's ``ncon`` counts them.
+
+    The JAX implementation keeps a slot for every possible contact, and counts those within
+    the margin, as its constraint solver does. The Warp implementation lists the contacts
+    of all worlds of a batch in one buffer, each with its world's index.
+    """
+    impl = native._impl
+    if isinstance(impl, mjx.DataJAX):
+        contact = impl.contact
+        return jnp.sum(contact.dist < contact.includemargin, dtype=jnp.int32)
+    warp: Any = impl
+    slot = jnp.arange(warp.contact__worldid.shape[0])
+    world = _world_index(jnp.asarray(native.time))
+    mine = (slot < warp.nacon[0]) & (warp.contact__worldid == world)
+    return jnp.sum(mine, dtype=jnp.int32)
+
+
+@jax.custom_batching.custom_vmap
+def _world_index(time: jax.Array) -> jax.Array:
+    """Index of a world in MJX Warp's batch, given one scalar of every world.
+
+    MJX Warp flattens every vmapped axis of a batch into its worlds in row-major order. A
+    world outside ``vmap`` is world 0.
+    """
+    return jnp.arange(time.size, dtype=jnp.int32).reshape(time.shape)
+
+
+@_world_index.def_vmap
+def _world_index_vmap(axis_size: int, in_batched: Sequence[bool], time: jax.Array) -> Any:
+    """Batch the index: call it again on the batched scalars, so that an outer ``vmap``
+    batches it further, and the flattened index counts every axis."""
+    if not in_batched[0]:
+        time = jnp.broadcast_to(time, (axis_size, *jnp.shape(time)))
+    return _world_index(time), True
 
 
 def _mjx_write(native: mjx.Data, values: dict[str, jax.Array]) -> mjx.Data:
@@ -668,7 +719,8 @@ class MjxWarp:
         return _mjx_view(
             native.replace(
                 **dict.fromkeys(outer), _impl=native._impl.replace(**dict.fromkeys(inner))
-            )
+            ),
+            data.ncon,
         )
 
     def attach(self, data: Data[mjx.Data]) -> Data[mjx.Data]:
@@ -680,7 +732,7 @@ class MjxWarp:
         blank, native = self._blank, data.native
         values = {n: jnp.copy(getattr(blank, n)) for n in outer}
         impl = {n: jnp.copy(getattr(blank._impl, n)) for n in inner}
-        return _mjx_view(native.replace(**values, _impl=native._impl.replace(**impl)))
+        return _mjx_view(native.replace(**values, _impl=native._impl.replace(**impl)), data.ncon)
 
     @functools.cached_property
     def _shared(self) -> tuple[frozenset[str], frozenset[str]]:
@@ -928,7 +980,9 @@ class Mujoco:
             other,
         )
         names = ["native" if name == "qacc_warmstart" else name for name in _ffi.OUTPUTS]
-        return Data(**dict(zip(names, outs, strict=True)))
+        fields = dict(zip(names, outs, strict=True))
+        fields["ncon"] = fields["ncon"].astype(jnp.int32)
+        return Data(**fields)
 
     def _shapes(self) -> list[tuple[int, ...]]:
         """Shapes of the ffi outputs of one world, in the order of ``OUTPUTS``."""

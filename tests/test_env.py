@@ -247,6 +247,48 @@ def test_backend_builds_inside_jit(backend):
     assert np.isfinite(np.asarray(data.qpos)).all()
 
 
+BOXES = (
+    '<mujoco><worldbody><geom type="plane" size="5 5 .1"/>'
+    + "".join(
+        f'<body pos="{i} 0 .09"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
+        for i in range(3)
+    )
+    + "</worldbody></mujoco>"
+)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_ncon_counts_contacts_as_mujoco(backend):
+    """Worlds with three, two, one, and no boxes on the floor, alone, in a batch, in a nested
+    batch, carried between steps, and selected by ``where``."""
+    mj_model = structs.MjModel.from_xml_string(BOXES)
+    qpos = np.tile(np.asarray(mj_model.qpos0), (4, 1))
+    for world, lifted in enumerate(([], [2], [2, 9], [2, 9, 16])):
+        qpos[world, lifted] = 1.0
+    expected = []
+    for q in qpos:
+        mj_data = structs.MjData(mj_model)
+        mj_data.qpos[:] = q
+        functions.mj_forward(mj_model, mj_data)
+        expected.append(mj_data.ncon)
+    assert expected == [12, 8, 4, 0]
+    sim = backend(mj_model)
+    qvel = jnp.zeros((4, mj_model.nv))
+    one = sim.init(jnp.asarray(qpos[0]), qvel[0])
+    batch = jax.jit(jax.vmap(sim.init))(jnp.asarray(qpos), qvel)
+    nested = jax.jit(jax.vmap(jax.vmap(sim.init)))(
+        jnp.asarray(qpos).reshape(2, 2, -1), qvel.reshape(2, 2, -1)
+    )
+    carried = jax.vmap(sim.attach)(jax.vmap(sim.detach)(batch))
+    reverse = jax.jit(jax.vmap(sim.init))(jnp.asarray(qpos[::-1]), qvel)
+    mixed = jax.vmap(sim.where)(jnp.array([True, False, True, False]), batch, reverse)
+    assert one.ncon.dtype == jnp.int32 and int(one.ncon) == 12
+    assert np.asarray(batch.ncon).tolist() == expected
+    assert np.asarray(nested.ncon).ravel().tolist() == expected
+    assert np.asarray(carried.ncon).tolist() == expected
+    assert np.asarray(mixed.ncon).tolist() == [12, 4, 4, 12]
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_where_resets_some_worlds_of_a_batch(backend):
     mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
