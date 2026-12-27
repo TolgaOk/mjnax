@@ -14,8 +14,8 @@ from mujoco import _structs as structs
 from mujoco.renderer import Renderer
 
 from mjnax.env import registry
-from mjnax.env.physics import spec_of
-from mjnax.viz import Component, Floor, Horizon, Lanes, Orbit, Theme, roles
+from mjnax.env.physics import compile_model, spec_of
+from mjnax.viz import Component, Floor, Horizon, Lanes, Orbit, Theme, roles, skin_roles
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "linux" and not os.environ.get("DISPLAY") and not os.environ.get("MUJOCO_GL"),
@@ -123,6 +123,34 @@ def test_theme_rejects_a_theme_with_two_lights(tmp_path):
     theme.write_text(text)
     with pytest.raises(ValueError, match="2 lights"):
         Theme.load(theme)
+
+
+#: An actuated arm and a free ball, each wearing a one-triangle skin.
+SKINNED = """
+<mujoco>
+  <worldbody>
+    <body name="arm"><joint name="hinge"/><geom size="0.1"/></body>
+    <body name="ball" pos="1 0 0"><freejoint/><geom size="0.1"/></body>
+  </worldbody>
+  <actuator><motor joint="hinge"/></actuator>
+  <deformable>
+    <skin name="sleeve" vertex="0 0 0  0.1 0 0  0 0.1 0" face="0 1 2">
+      <bone body="arm" bindpos="0 0 0" bindquat="1 0 0 0" vertid="0 1 2" vertweight="1 1 1"/>
+    </skin>
+    <skin name="cover" vertex="1 0 0  1.1 0 0  1 0.1 0" face="0 1 2">
+      <bone body="ball" bindpos="1 0 0" bindquat="1 0 0 0" vertid="0 1 2" vertweight="1 1 1"/>
+    </skin>
+  </deformable>
+</mujoco>
+"""
+
+
+def test_theme_restyles_skins_by_the_trees_of_their_bones():
+    mj_model = compile_model(specs.MjSpec.from_string(SKINNED))
+    assert skin_roles(mj_model) == ["agent", "object"]
+    themed = Theme.load().apply(mj_model)
+    names = [themed.material(themed.skin_matid[k]).name for k in range(themed.nskin)]
+    assert names == ["theme/agent", "theme/object"]
 
 
 def test_height_fields_welded_to_the_world_are_ground():

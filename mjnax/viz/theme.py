@@ -11,7 +11,7 @@ from mujoco import _specs as specs
 from mujoco import _structs as structs
 
 from mjnax.env.physics import compile_model, spec_of
-from mjnax.viz.roles import is_target_material, roles
+from mjnax.viz.roles import is_target_material, roles, skin_roles
 from mjnax.viz.scenery import KeyLight
 
 
@@ -68,7 +68,7 @@ class Theme:
         """A restyled copy of a model compiled by mjnax; ``mj_model`` is not modified.
 
         Replaces the skybox, attaches the theme's assets under ``prefix``, points every
-        geom to the material of its role, restyles the lights after the key light, and
+        geom and skin to the material of its role, restyles the lights after the key light, and
         copies the headlight, haze, constraint colour, and shadow size. Bodies, geoms,
         sites, lights, and cameras are neither added nor removed.
         """
@@ -86,11 +86,14 @@ class Theme:
 
 
 def _assign_materials(spec: specs.MjSpec, mj_model: structs.MjModel, look: Theme) -> None:
-    """Point every geom to the material of its role and every target site to the
+    """Point every geom and skin to the material of its role and every target site to the
     target material."""
     for geom, role in zip(spec.geoms, roles(mj_model), strict=True):
         geom.material = look.material(role)
         geom.rgba = (0.5, 0.5, 0.5, 1.0)
+    for skin, role in zip(spec.skins, skin_roles(mj_model), strict=True):
+        skin.material = look.material(role)
+        skin.rgba = (0.5, 0.5, 0.5, 1.0)
     for site in spec.sites:
         if is_target_material(site.material):
             site.material = look.material("target")

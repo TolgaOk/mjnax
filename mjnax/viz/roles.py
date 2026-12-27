@@ -1,4 +1,4 @@
-"""Roles of the geoms of a model, which decide their look in a theme."""
+"""Roles of the geoms and skins of a model, which decide their look in a theme."""
 
 from __future__ import annotations
 
@@ -78,4 +78,17 @@ def roles(mj_model: structs.MjModel) -> list[Role]:
             result.append("effector")
         else:
             result.append("agent")
+    return result
+
+
+def skin_roles(mj_model: structs.MjModel) -> list[Role]:
+    """Role of every skin: ``agent`` if an actuator drives the tree of one of its bones'
+    bodies, ``object`` otherwise, as for geoms."""
+    actuated = _actuated_trees(mj_model)
+    result: list[Role] = []
+    for skin in range(mj_model.nskin):
+        start = mj_model.skin_boneadr[skin]
+        bodies = mj_model.skin_bonebodyid[start : start + mj_model.skin_bonenum[skin]]
+        driven = any(int(mj_model.body_rootid[body]) in actuated for body in bodies)
+        result.append("agent" if driven else "object")
     return result
