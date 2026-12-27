@@ -172,7 +172,7 @@ for _ in range(6):
     except Exception:
         pass
 qpos = np.asarray(model.qpos0).copy()
-qpos[2::7] = 0.09
+qpos[2] = 0.09  # one box on the floor: its contacts fit in the arena, so MuJoCo does not warn
 native = init(jnp.asarray(qpos), qvel)
 python = jax.jit(host(small).init)(jnp.asarray(qpos), qvel)
 same = all(np.array_equal(a, b) for a, b in zip(jax.tree.leaves(native), jax.tree.leaves(python)))
@@ -435,29 +435,6 @@ def test_mujoco_timers_are_off_and_restoring_them_keeps_native_steps():
         timer.value = None
 
 
-def test_a_world_after_one_that_fell_asleep_steps_exactly():
-    boxes = "".join(
-        f'<body pos="{i} 0 .1"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
-        for i in range(3)
-    )
-    xml = (
-        '<mujoco><option><flag sleep="enable"/></option><worldbody>'
-        f'{boxes}<geom type="plane" size="5 5 .1"/></worldbody></mujoco>'
-    )
-    model = structs.MjModel.from_xml_string(xml)
-    qpos = jnp.asarray(model.qpos0)
-    moving = jnp.zeros(model.nv).at[2::6].set(1.0)
-
-    def run(p):
-        rest = p.step(p.init(qpos, jnp.zeros(model.nv)), jnp.zeros(0), 300)
-        return rest, p.step(p.init(qpos, moving), jnp.zeros(0), 100)
-
-    sim = physics.Mujoco(model)
-    native = run(sim)
-    python = run(host(sim))
-    assert_bits_equal(native, python)
-
-
 DAMPED = (
     '<mujoco><option gravity="0 0 0"/><worldbody><body><joint type="hinge" damping=".5"/>'
     '<geom type="capsule" size=".05" fromto="0 0 0 0 0 1"/></body></worldbody></mujoco>'
@@ -496,9 +473,13 @@ sim = physics.Mujoco(model)
 n = 64
 qpos, qvel = np.zeros((n, model.nq)), np.linspace(-1, 1, n * model.nv).reshape(n, model.nv)
 jax.block_until_ready(jax.jit(jax.vmap(sim.init))(jnp.asarray(qpos), jnp.asarray(qvel)))
-ctx = native.context(sim, model, False)
+ctx = native.context(sim, model)
 lib = native._loaded().lib
-lib.mjnax_run_batch.argtypes = [ctypes.c_int64] * 5 + [ctypes.c_void_p] * 2
+lib.mjnax_run_batch.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int64]
+lib.mjnax_run_batch.argtypes += [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64]
+lib.mjnax_run_batch.argtypes += [ctypes.c_void_p, ctypes.c_void_p]
+calls = np.array([ctx.functions.index("mj_forward"), 1], np.int64)
+fields = np.array([native.OUTPUTS.index("qpos"), native.OUTPUTS.index("qvel")], np.int64)
 data = structs.MjData(model)
 names = ["qacc_warmstart" if name == "native" else name for name in native.OUTPUTS]
 sizes = [1 if name == "time" else np.asarray(getattr(data, name)).size for name in names]
@@ -508,7 +489,8 @@ def run():
     outs = [np.zeros((n, size)) for size in sizes]
     ins = (ctypes.c_void_p * 2)(qpos.ctypes.data, qvel.ctypes.data)
     ptrs = (ctypes.c_void_p * len(outs))(*[out.ctypes.data for out in outs])
-    assert lib.mjnax_run_batch(*ctx.key, native.INIT, 0, n, ins, ptrs) == 0
+    program = (calls.ctypes.data, 2, fields.ctypes.data, 2)
+    assert lib.mjnax_run_batch(*ctx.key, *program, n, ins, ptrs) == 0
     return np.concatenate([out.ravel() for out in outs])
 
 

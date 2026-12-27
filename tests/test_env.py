@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import functools
 import warnings
@@ -52,6 +53,58 @@ MOCAP_XML = """
     </body>
   </worldbody>
   <actuator><motor joint="hinge"/></actuator>
+</mujoco>
+"""
+
+#: A ball over a slab carried by a mocap body, which collide.
+SLAB_XML = """
+<mujoco>
+  <worldbody>
+    <body name="slab" mocap="true" pos="0 0 -1">
+      <geom type="box" size="0.3 0.3 0.05"/>
+    </body>
+    <body name="ball" pos="0 0 0.5">
+      <freejoint/>
+      <geom type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+
+#: A point mass that two actuators push along fixed tendons, whose coefficients
+#: (``wrap_prm``) set the direction each pushes, as in dm_control's point_mass.
+TENDONS_XML = """
+<mujoco>
+  <option timestep="0.02"/>
+  <worldbody>
+    <body name="mass">
+      <joint name="x" type="slide" axis="1 0 0" damping="1"/>
+      <joint name="y" type="slide" axis="0 1 0" damping="1"/>
+      <geom type="sphere" size="0.05" mass="0.3"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t1"><joint joint="x" coef="1"/><joint joint="y" coef="0"/></fixed>
+    <fixed name="t2"><joint joint="x" coef="0"/><joint joint="y" coef="1"/></fixed>
+  </tendon>
+  <actuator>
+    <motor tendon="t1" ctrllimited="true" ctrlrange="-1 1"/>
+    <motor tendon="t2" ctrllimited="true" ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>
+"""
+
+#: A ball over a 3 x 3 height field, whose heights (``hfield_data``) start at zero.
+TERRAIN_XML = """
+<mujoco>
+  <asset><hfield name="ground" nrow="3" ncol="3" size="1 1 0.5 0.1"/></asset>
+  <worldbody>
+    <geom type="hfield" hfield="ground"/>
+    <body name="ball" pos="0 0 0.3">
+      <freejoint/>
+      <geom type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
 </mujoco>
 """
 
@@ -148,6 +201,15 @@ def test_backend_rejects_unimplemented_solver(backend):
             backend(mj_model)
 
 
+def test_mjx_refuses_a_model_that_asks_for_the_no_slip_solver():
+    """MJX's JAX implementation has no no-slip solver and would skip it silently."""
+    mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+    mj_model.opt.noslip_iterations = 4
+    with pytest.raises(ValueError, match="Mjx does not implement the no-slip solver"):
+        physics.Mjx(mj_model)
+    WARP(mj_model)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_backend_init_checks_shapes(backend):
     phys = backend(physics.load(ASSET))
@@ -171,6 +233,262 @@ def test_replace_writes_state_that_the_next_steps_keep(backend):
     assert np.isclose(float(moved.time), 5.0 + 2 * phys.mj_model.opt.timestep)
     np.testing.assert_allclose(moved.xanchor[0], [0.0, 0.0, 1.0], atol=1e-6)
     assert moved.geom_xmat.shape == (phys.mj_model.ngeom, 3, 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_init_writes_mocap_poses_before_the_forward_pass(backend):
+    mj_model = structs.MjModel.from_xml_string(SLAB_XML)
+    phys = backend(mj_model)
+    pos, quat = np.array([[0.0, 0.0, 0.42]]), np.array([[np.cos(0.1), np.sin(0.1), 0.0, 0.0]])
+    data = phys.init(
+        jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv), mocap_pos=pos, mocap_quat=quat
+    )
+    mj_data = structs.MjData(mj_model)
+    mj_data.mocap_pos[:], mj_data.mocap_quat[:] = pos, quat
+    functions.mj_forward(mj_model, mj_data)
+    assert mj_data.ncon > 0
+    assert int(data.ncon) == mj_data.ncon
+    for name in ("mocap_pos", "mocap_quat", "xpos", "xquat", "geom_xpos", "cfrc_ext"):
+        np.testing.assert_allclose(
+            getattr(data, name), getattr(mj_data, name), atol=1e-5, err_msg=name
+        )
+    rest = phys.init(jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv))
+    np.testing.assert_allclose(rest.mocap_pos, [[0.0, 0.0, -1.0]])
+    np.testing.assert_allclose(rest.mocap_quat, [[1.0, 0.0, 0.0, 0.0]])
+    assert int(rest.ncon) == 0
+
+
+#: A hinge driven by an actuator whose force follows its activation, a low-pass filter.
+FILTER_XML = """
+<mujoco>
+  <worldbody>
+    <body>
+      <joint name="hinge" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <general joint="hinge" dyntype="filter" dynprm="0.1" gainprm="2" ctrllimited="true"
+      ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>
+"""
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_init_writes_activations_before_the_forward_pass(backend):
+    phys = backend(structs.MjModel.from_xml_string(FILTER_XML))
+    zeros = jnp.zeros(1)
+    data = phys.init(zeros, zeros, act=jnp.array([0.7]))
+    np.testing.assert_allclose(data.act, [0.7], atol=1e-7)
+    np.testing.assert_allclose(data.qfrc_actuator, [1.4], atol=1e-6)
+    rest = phys.init(zeros, zeros)
+    np.testing.assert_allclose(rest.act, [0.0])
+    np.testing.assert_allclose(rest.qfrc_actuator, [0.0])
+    with pytest.raises(AssertionError):
+        phys.init(zeros, zeros, act=jnp.zeros(2))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_init_runs_its_forward_pass_under_its_disable_flags(backend):
+    """As dm_control's ``after_reset``: no actuator forces at the start, while the
+    activations stay for the steps, which run with the model's flags."""
+    mj_model = structs.MjModel.from_xml_string(FILTER_XML)
+    actuation = int(enums.mjtDisableBit.mjDSBL_ACTUATION)
+    plain, after_reset = backend(mj_model), backend(mj_model, init_disable=actuation)
+    zeros, act = jnp.zeros(1), jnp.array([0.7])
+    start = after_reset.init(zeros, zeros, act=act)
+    np.testing.assert_allclose(start.act, [0.7], atol=1e-7)
+    np.testing.assert_allclose(start.qfrc_actuator, [0.0])
+    step = jax.jit(lambda p, d: p.step(d, jnp.zeros(1), 3), static_argnums=0)
+    stepped = step(after_reset, start)
+    np.testing.assert_allclose(stepped.qpos, step(plain, plain.init(zeros, zeros, act=act)).qpos)
+    assert abs(float(stepped.qpos[0])) > 0
+    assert int(mj_model.opt.disableflags) & actuation == 0
+
+
+def test_a_restart_runs_its_forward_pass_under_the_disable_flags():
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(FILTER_XML)
+        phys = physics.Mujoco(mj_model, init_disable=int(enums.mjtDisableBit.mjDSBL_ACTUATION))
+        zeros = jnp.zeros((2, 1))
+        data = jax.vmap(lambda q: phys.init(q, q))(zeros)
+        fused = jax.vmap(
+            lambda d, f, q: phys.step_or_init(d, jnp.ones(1), 2, f, q, q, act=jnp.array([0.7]))
+        )(data, jnp.array([True, False]), zeros)
+        np.testing.assert_allclose(fused.act[0], [0.7])
+        np.testing.assert_allclose(fused.qfrc_actuator[0], [0.0])
+        assert abs(float(fused.qfrc_actuator[1, 0])) > 0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_init_checks_mocap_shapes(backend):
+    phys = backend(structs.MjModel.from_xml_string(SLAB_XML))
+    qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
+    with pytest.raises(AssertionError):
+        phys.init(qpos, qvel, mocap_pos=jnp.zeros((2, 3)))
+    with pytest.raises(AssertionError):
+        phys.init(qpos, qvel, mocap_quat=jnp.zeros(4))
+
+
+def _written(mj_model: structs.MjModel, **fields: np.ndarray) -> structs.MjModel:
+    """A copy of ``mj_model`` with model fields written, as dm_control writes them."""
+    written = copy.deepcopy(mj_model)
+    for name, value in fields.items():
+        getattr(written, name)[:] = value
+    return written
+
+
+def _c_mujoco(
+    mj_model: structs.MjModel, ctrl: np.ndarray, steps: int, qpos: np.ndarray | None = None
+) -> structs.MjData:
+    """C MuJoCo's data after ``mj_forward`` at ``qpos``, then ``steps`` steps under ``ctrl``."""
+    mj_data = structs.MjData(mj_model)
+    if qpos is not None:
+        mj_data.qpos[:] = qpos
+    functions.mj_forward(mj_model, mj_data)
+    mj_data.ctrl[:] = ctrl
+    functions.mj_step(mj_model, mj_data, steps)
+    return mj_data
+
+
+def test_each_world_steps_with_its_own_model_fields():
+    mj_model = structs.MjModel.from_xml_string(TENDONS_XML)
+    phys = physics.Mujoco(mj_model)
+    prms = np.array([[0.6, 0.8, -0.8, 0.6], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 0.0]])
+    ctrl = np.array([0.5, -0.3])
+    qpos, qvel = jnp.zeros((3, mj_model.nq)), jnp.zeros((3, mj_model.nv))
+    data = jax.vmap(lambda q, v, p: phys.init(q, v, model_fields={"wrap_prm": p}))(
+        qpos, qvel, jnp.asarray(prms)
+    )
+    step = jax.jit(jax.vmap(lambda d: phys.step(d, jnp.asarray(ctrl), 10)))
+    for _ in range(2):
+        data = step(data)
+    for k, prm in enumerate(prms):
+        reference = _c_mujoco(_written(mj_model, wrap_prm=prm), ctrl, 20)
+        np.testing.assert_allclose(data.qpos[k], reference.qpos, atol=1e-5, err_msg=str(k))
+        np.testing.assert_allclose(data.qfrc_actuator[k], reference.qfrc_actuator, atol=1e-5)
+        np.testing.assert_allclose(data.model_fields["wrap_prm"][k], prm, atol=1e-7)
+    fresh = phys.snapshot(jax.tree.map(lambda x: x[0], data))
+    chosen = phys.where(jnp.bool_(True), fresh, jax.tree.map(lambda x: x[1], data))
+    np.testing.assert_allclose(chosen.model_fields["wrap_prm"], prms[0], atol=1e-7)
+
+
+def test_a_restart_takes_its_own_model_fields_in_the_step():
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(TENDONS_XML)
+        phys = physics.Mujoco(mj_model)
+        prms = jnp.array([[0.6, 0.8, -0.8, 0.6], [0.0, 1.0, 1.0, 0.0]])
+        zeros = jnp.zeros((2, mj_model.nq))
+        data = jax.vmap(lambda q, p: phys.init(q, q, model_fields={"wrap_prm": p}))(zeros, prms)
+        done = jnp.array([True, False])
+        ctrl = jnp.asarray([[0.5, -0.3]] * 2)
+        fused = jax.vmap(
+            lambda d, c, f, q, p: phys.step_or_init(d, c, 5, f, q, q, model_fields={"wrap_prm": p})
+        )(data, ctrl, done, zeros, prms[::-1])
+        np.testing.assert_array_equal(fused.model_fields["wrap_prm"], prms[::-1].at[1].set(prms[1]))
+        reference = _c_mujoco(
+            _written(mj_model, wrap_prm=np.asarray(prms[1])), np.asarray(ctrl[1]), 5
+        )
+        np.testing.assert_array_equal(fused.qpos[1], reference.qpos)
+        np.testing.assert_array_equal(fused.qpos[0], zeros[0])
+
+
+def test_a_world_without_model_fields_runs_the_models_own():
+    """Worlds of one model share each thread's copy of it; a world that wrote a model field
+    leaves no trace in the worlds after it that do not carry the field."""
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(TENDONS_XML)
+        ctrl = jnp.array([0.5, -0.3])
+        carrier, plain = physics.Mujoco(mj_model), physics.Mujoco(mj_model)
+        zeros = jnp.zeros(mj_model.nq)
+        moved = carrier.init(zeros, zeros, model_fields={"wrap_prm": jnp.array([0, 1, 1, 0])})
+        carrier.step(moved, ctrl, 5)
+        stepped = plain.step(plain.init(zeros, zeros), ctrl, 5)
+        np.testing.assert_array_equal(stepped.qpos, _c_mujoco(mj_model, np.asarray(ctrl), 5).qpos)
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, WARP])
+def test_mjx_refuses_model_fields_it_holds_static(backend):
+    phys = backend(structs.MjModel.from_xml_string(TENDONS_XML))
+    zeros = jnp.zeros(phys.mj_model.nq)
+    with pytest.raises(ValueError, match="own wrap_prm: MJX holds it as a static numpy array"):
+        phys.init(zeros, zeros, model_fields={"wrap_prm": jnp.array([0.0, 1.0, 1.0, 0.0])})
+
+
+@pytest.mark.parametrize("backend", [physics.Mjx, physics.Mujoco])
+def test_each_world_collides_with_its_own_terrain(backend):
+    """The Mujoco backend against C MuJoCo, Mjx against itself on the written model, since
+    its height field collisions differ from C MuJoCo's."""
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(TERRAIN_XML)
+        phys = backend(mj_model)
+        flat, bump = np.zeros(9), np.zeros(9)
+        bump[4] = 0.5
+        qpos = jnp.tile(jnp.asarray(mj_model.qpos0), (2, 1))
+        terrains = jnp.asarray(np.stack([flat, bump]))
+        data = jax.vmap(
+            lambda q, h: phys.init(q, jnp.zeros(mj_model.nv), model_fields={"hfield_data": h})
+        )(qpos, terrains)
+        data = jax.jit(jax.vmap(lambda d: phys.step(d, jnp.zeros(0), 25)))(data)
+        for k, heights in enumerate((flat, bump)):
+            written = _written(mj_model, hfield_data=heights)
+            if backend is physics.Mujoco:
+                reference = _c_mujoco(written, np.zeros(0), 25)
+            else:
+                alone = backend(written)
+                start = alone.init(qpos[k], jnp.zeros(mj_model.nv))
+                reference = alone.step(start, jnp.zeros(0), 25)
+            np.testing.assert_allclose(data.qpos[k], reference.qpos, atol=1e-9, err_msg=str(k))
+            assert int(data.ncon[k]) == int(reference.ncon)
+        assert data.qpos[1, 2] > data.qpos[0, 2] + 0.04
+
+
+def test_mjx_warp_refuses_model_fields_that_mujoco_warp_cannot_batch():
+    phys = WARP(structs.MjModel.from_xml_string(TERRAIN_XML))
+    qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
+    with pytest.raises(ValueError, match="own hfield_data: mujoco_warp does not batch it"):
+        phys.init(qpos, qvel, model_fields={"hfield_data": jnp.zeros(9)})
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_world_carries_only_allowed_model_fields(backend):
+    phys = backend(structs.MjModel.from_xml_string(TENDONS_XML))
+    zeros = jnp.zeros(phys.mj_model.nq)
+    with pytest.raises(ValueError, match="own values of only hfield_data, wrap_prm, not body_mass"):
+        phys.init(zeros, zeros, model_fields={"body_mass": jnp.ones(2)})
+
+
+def _dot_precisions(jaxpr: Any) -> list[Any]:
+    """Precisions of every matrix product in ``jaxpr`` and the jaxprs nested in it."""
+    found = []
+    for eqn in jaxpr.eqns:
+        if eqn.primitive.name == "dot_general":
+            found.append(eqn.params["precision"])
+        for value in eqn.params.values():
+            for item in value if isinstance(value, tuple | list) else (value,):
+                inner = getattr(item, "jaxpr", item)
+                if hasattr(inner, "eqns"):
+                    found += _dot_precisions(inner)
+    return found
+
+
+def test_mjx_runs_its_physics_at_full_matmul_precision():
+    """JAX would compute float32 products on GPUs in TF32, with 10 mantissa bits, which
+    turns dmc/Swimmer15 NaN within a step."""
+    mj_model = structs.MjModel.from_xml_string(CONTACT_XML)
+    phys = physics.Mjx(mj_model, contact_forces=True, step1=True)
+    qpos, qvel = jnp.asarray(mj_model.qpos0), jnp.zeros(mj_model.nv)
+    data = phys.init(qpos, qvel)
+    jaxprs = [
+        jax.make_jaxpr(phys.init)(qpos, qvel),
+        jax.make_jaxpr(lambda d: phys.step(d, jnp.zeros(mj_model.nu), 2))(data),
+    ]
+    highest = (jax.lax.Precision.HIGHEST, jax.lax.Precision.HIGHEST)
+    for jaxpr in jaxprs:
+        precisions = _dot_precisions(jaxpr.jaxpr)
+        assert precisions
+        assert all(p == highest for p in precisions), set(map(str, precisions))
 
 
 def test_mjx_matches_mujoco_in_float64():
@@ -245,6 +563,48 @@ def test_backend_builds_inside_jit(backend):
     data = jax.jit(phys.init)(qpos, qvel)
     data = jax.jit(phys.step, static_argnums=2)(data, jnp.zeros(phys.mj_model.nu), 2)
     assert np.isfinite(np.asarray(data.qpos)).all()
+
+
+BOXES = (
+    '<mujoco><worldbody><geom type="plane" size="5 5 .1"/>'
+    + "".join(
+        f'<body pos="{i} 0 .09"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
+        for i in range(3)
+    )
+    + "</worldbody></mujoco>"
+)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_ncon_counts_contacts_as_mujoco(backend):
+    """Worlds with three, two, one, and no boxes on the floor, alone, in a batch, in a nested
+    batch, carried between steps, and selected by ``where``."""
+    mj_model = structs.MjModel.from_xml_string(BOXES)
+    qpos = np.tile(np.asarray(mj_model.qpos0), (4, 1))
+    for world, lifted in enumerate(([], [2], [2, 9], [2, 9, 16])):
+        qpos[world, lifted] = 1.0
+    expected = []
+    for q in qpos:
+        mj_data = structs.MjData(mj_model)
+        mj_data.qpos[:] = q
+        functions.mj_forward(mj_model, mj_data)
+        expected.append(mj_data.ncon)
+    assert expected == [12, 8, 4, 0]
+    sim = backend(mj_model)
+    qvel = jnp.zeros((4, mj_model.nv))
+    one = sim.init(jnp.asarray(qpos[0]), qvel[0])
+    batch = jax.jit(jax.vmap(sim.init))(jnp.asarray(qpos), qvel)
+    nested = jax.jit(jax.vmap(jax.vmap(sim.init)))(
+        jnp.asarray(qpos).reshape(2, 2, -1), qvel.reshape(2, 2, -1)
+    )
+    carried = jax.vmap(sim.attach)(jax.vmap(sim.detach)(batch))
+    reverse = jax.jit(jax.vmap(sim.init))(jnp.asarray(qpos[::-1]), qvel)
+    mixed = jax.vmap(sim.where)(jnp.array([True, False, True, False]), batch, reverse)
+    assert one.ncon.dtype == jnp.int32 and int(one.ncon) == 12
+    assert np.asarray(batch.ncon).tolist() == expected
+    assert np.asarray(nested.ncon).ravel().tolist() == expected
+    assert np.asarray(carried.ncon).tolist() == expected
+    assert np.asarray(mixed.ncon).tolist() == [12, 4, 4, 12]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -434,7 +794,7 @@ def test_spec_of_needs_a_model_compiled_by_mjnax():
 def test_mjx_view_fields_are_not_separate_leaves(backend):
     phys = backend(physics.load(ASSET))
     data = phys.init(jnp.zeros(1), jnp.zeros(1))
-    assert len(jax.tree.leaves(data)) == len(jax.tree.leaves(data.native))
+    assert len(jax.tree.leaves(data)) == len(jax.tree.leaves(data.native)) + 1  # and ncon
     stepped = jax.jit(lambda d: phys.step(d, jnp.ones(1), 2))(data)
     assert stepped.qpos is stepped.native.qpos
     np.testing.assert_array_equal(jax.tree.map(lambda x: x, stepped).xpos, stepped.xpos)

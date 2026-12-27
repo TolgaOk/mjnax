@@ -7,8 +7,11 @@ compare the ffi library against it bit for bit.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import functools
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import chex
@@ -18,7 +21,7 @@ import numpy as np
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 
-from mjnax.env.physics import DERIVED, MATRICES, STATE, Data, Mujoco
+from mjnax.env.physics import DERIVED, MATRICES, STATE, Data, Mujoco, start
 
 
 def _device_to_bits(value: chex.Array, dtype: np.dtype) -> jax.Array:
@@ -56,9 +59,24 @@ class HostMujoco(Mujoco):
     Only for the installed MuJoCo, without an engine.
     """
 
-    def init(self, qpos: chex.Array, qvel: chex.Array) -> Data[jax.Array]:
-        """Create forward-computed data at ``qpos: (nq,)`` and ``qvel: (nv,)``."""
-        return self._on_host(self._world_init, 0, qpos, qvel)
+    def init(
+        self,
+        qpos: chex.Array,
+        qvel: chex.Array,
+        *,
+        act: chex.Array | None = None,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
+    ) -> Data[jax.Array]:
+        """Create forward-computed data at a start, as the backend's ``init`` does, without
+        model fields of its own."""
+        if model_fields:
+            raise NotImplementedError("the host reference runs the model's own fields")
+        fresh = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        ).values()
+        return self._on_host(self._world_init, 0, *(jnp.asarray(x) for x in fresh))
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
@@ -73,13 +91,36 @@ class HostMujoco(Mujoco):
         done: jax.Array,
         qpos: chex.Array,
         qvel: chex.Array,
+        *,
+        act: chex.Array | None = None,
+        mocap_pos: chex.Array | None = None,
+        mocap_quat: chex.Array | None = None,
+        model_fields: Mapping[str, chex.Array] | None = None,
     ) -> Data[jax.Array]:
-        """``init(qpos, qvel)`` if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``."""
+        """``init`` at the start if the scalar ``done`` is true, else ``step(data, ctrl, nstep)``."""
+        if model_fields:
+            raise NotImplementedError("the host reference runs the model's own fields")
         state = (data.qpos, data.qvel, data.act, data.time, data.mocap_pos, data.mocap_quat)
         flag = jnp.asarray(done, jnp.result_type(float))
+        fresh = start(
+            self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
+        ).values()
         return self._on_host(
-            self._world_step_or_init, nstep, flag, qpos, qvel, *state, data.native, ctrl
+            self._world_step_or_init,
+            nstep,
+            flag,
+            *(jnp.asarray(x) for x in fresh),
+            *state,
+            data.native,
+            ctrl,
         )
+
+    @functools.cached_property
+    def _init_model(self) -> Any:
+        """The model under which ``init`` runs its forward pass: ``init_disable`` set."""
+        model = copy.deepcopy(self.mj_model)
+        model.opt.disableflags |= self.init_disable
+        return model
 
     def _bit_shapes(self, dtype: np.dtype) -> Data[jax.ShapeDtypeStruct]:
         """Shapes of the bits of the data of one world at ``dtype``."""
@@ -126,7 +167,8 @@ class HostMujoco(Mujoco):
             return Data(**fields)
 
         out = jax.pure_callback(batched, shapes, *bits, vmap_method="broadcast_all")
-        return jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
+        data = jax.tree.map(lambda x: _device_from_bits(x, dtype), out)
+        return dataclasses.replace(data, ncon=data.ncon.astype(jnp.int32))
 
     def _export(self, mj_data: Any, out: dict[str, np.ndarray], i: int) -> None:
         """Copy host data into row ``i`` of the batch arrays."""
@@ -142,14 +184,20 @@ class HostMujoco(Mujoco):
         i: int,
         qpos: np.ndarray,
         qvel: np.ndarray,
+        act: np.ndarray,
+        mocap_pos: np.ndarray,
+        mocap_quat: np.ndarray,
         *,
         nstep: int,
     ) -> None:
-        """Set the state, run ``mj_forward``, and export world ``i``."""
+        """Set the start, run ``mj_forward`` under ``init_disable``, and export world ``i``."""
         functions.mj_resetData(self.mj_model, scratch)
         scratch.qpos[:] = qpos
         scratch.qvel[:] = qvel
-        functions.mj_forward(self.mj_model, scratch)
+        scratch.act[:] = act
+        scratch.mocap_pos[:] = mocap_pos
+        scratch.mocap_quat[:] = mocap_quat
+        functions.mj_forward(self._init_model, scratch)
         self._export(scratch, out, i)
 
     def _world_step(
@@ -168,7 +216,7 @@ class HostMujoco(Mujoco):
         *,
         nstep: int,
     ) -> None:
-        """Restore the state, step C MuJoCo, and export world ``i``."""
+        """Restore the state, step C MuJoCo as the backend asks, and export world ``i``."""
         functions.mj_resetData(self.mj_model, scratch)
         scratch.qpos[:] = qpos
         scratch.qvel[:] = qvel
@@ -181,6 +229,8 @@ class HostMujoco(Mujoco):
         functions.mj_step(self.mj_model, scratch, nstep)
         if self.contact_forces:
             functions.mj_rnePostConstraint(self.mj_model, scratch)
+        if self.step1:
+            functions.mj_step1(self.mj_model, scratch)
         self._export(scratch, out, i)
 
     def _world_step_or_init(
@@ -189,14 +239,14 @@ class HostMujoco(Mujoco):
         out: dict[str, np.ndarray],
         i: int,
         done: np.ndarray,
-        start_qpos: np.ndarray,
-        start_qvel: np.ndarray,
-        *state: np.ndarray,
+        *fresh_and_state: np.ndarray,
         nstep: int,
     ) -> None:
-        """Init world ``i`` at its start if ``done``, else step it."""
+        """Init world ``i`` at its start, the first five arrays, if ``done``, else step it
+        from the state, the rest."""
+        fresh, state = fresh_and_state[:5], fresh_and_state[5:]
         if done:
-            self._world_init(scratch, out, i, start_qpos, start_qvel, nstep=nstep)
+            self._world_init(scratch, out, i, *fresh, nstep=nstep)
         else:
             self._world_step(scratch, out, i, *state, nstep=nstep)
 
@@ -204,4 +254,9 @@ class HostMujoco(Mujoco):
 def host(sim: Mujoco) -> HostMujoco:
     """The reference backend of ``sim``."""
     assert sim.engine is None, "the host reference steps only the installed MuJoCo"
-    return HostMujoco(sim.mj_model, contact_forces=sim.contact_forces)
+    return HostMujoco(
+        sim.mj_model,
+        contact_forces=sim.contact_forces,
+        step1=sim.step1,
+        init_disable=sim.init_disable,
+    )

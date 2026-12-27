@@ -1,8 +1,9 @@
-"""Batched, threaded C MuJoCo steps as a JAX FFI custom call on CPU.
+"""Batched, threaded C MuJoCo programs as a JAX FFI custom call on CPU.
 
-mjnax's ffi library, shipped by ``mjnax_engines`` once per MuJoCo release, steps the
-worlds of a batch on a process-wide pool of native threads, each on its own reused
-``mjData``, and writes into XLA's buffers. ``version=None`` selects the library of the
+mjnax's ffi library, shipped by ``mjnax_engines`` once per MuJoCo release, runs a
+:class:`Program` on the worlds of a batch on a process-wide pool of native threads, each on
+its own reused ``mjData``, and writes into XLA's buffers. The library checks every program
+and model, so that a world's outputs depend on its inputs and program alone. ``version=None`` selects the library of the
 installed ``mujoco`` bindings; a version, that of a pinned engine. Loading the former turns
 off MuJoCo's per-stage profiler (``mjcb_time``, which fills ``MjData.timer``) for the whole
 process, since its clock reads cost more than the physics of small models; set
@@ -16,9 +17,10 @@ Public functions:
     paused: Hold off the batches of a release's library within a block.
     threads: Size of a library's native pool, fixed at its first use.
     context: Native state of a model, created on first use.
-    call: Run the native op on a batch.
+    call: Run a program on a batch.
 
 Public classes:
+    Program: MuJoCo functions that a call runs on each world, after loading fields.
     Context: Native state of one model, shared by equal models.
 """
 
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import dataclasses
 import functools
 import hashlib
 import os
@@ -46,7 +49,6 @@ from jax.extend.core import Primitive
 from jax.interpreters import batching, mlir
 from mujoco import _functions as functions
 
-INIT, STEP, STEP_OR_INIT = 0, 1, 2
 OUTPUTS = (
     "qpos",
     "qvel",
@@ -57,6 +59,7 @@ OUTPUTS = (
     "mocap_quat",
     "xpos",
     "xmat",
+    "xquat",
     "xipos",
     "xanchor",
     "geom_xpos",
@@ -70,17 +73,18 @@ OUTPUTS = (
     "qfrc_actuator",
     "qfrc_constraint",
     "sensordata",
+    "ncon",
     "qacc_warmstart",
 )
+#: Fields of ``mjModel`` that programs may load into the thread's own copy of the model;
+#: nothing derived from them is recomputed. ``disableflags`` is ``opt.disableflags``.
+MODEL_FIELDS = ("hfield_data", "wrap_prm", "disableflags")
 FUNCTIONS = (
     "mj_copyModel",
     "mj_deleteModel",
     "mj_makeData",
     "mj_deleteData",
     "mj_resetData",
-    "mj_forward",
-    "mj_step",
-    "mj_rnePostConstraint",
     "_mjPRIVATE_setTlsLogHandler",
     "mj_stateSize",
     "mj_getState",
@@ -102,6 +106,29 @@ FIXED = (
 )
 
 
+@dataclasses.dataclass(frozen=True)
+class Program:
+    """What a call runs on each world: load state fields, then call MuJoCo functions.
+
+    A world resets, loads ``inputs``, and runs ``calls`` in order; a field the program
+    neither loads nor computes keeps its value in a reset world. Every field of ``OUTPUTS``
+    is returned. The library refuses a program that loads a derived field, runs a function
+    zero times, or calls one before computing the stage it needs: ``mj_step``,
+    ``mj_forward``, and ``mj_step1`` need only the state, while ``mj_rnePostConstraint``
+    needs the accelerations and constraint forces that ``mj_step`` or ``mj_forward``
+    compute, and that ``mj_step1`` leaves unsolved.
+
+    Attributes:
+        calls: MuJoCo functions of ``mjnax_functions()``, each with the times it runs,
+            such as ``(("mj_step", 5), ("mj_step1", 1))``.
+        inputs: State fields of ``OUTPUTS`` and fields of ``MODEL_FIELDS``, loaded from
+            the input arrays in their order.
+    """
+
+    calls: tuple[tuple[str, int], ...]
+    inputs: tuple[str, ...]
+
+
 class _Native:
     """The ffi library of a MuJoCo release, the MuJoCo library it calls, and its guards.
 
@@ -110,6 +137,7 @@ class _Native:
         target: Name of the library's FFI target.
         mj: The MuJoCo library.
         lib: The ffi library.
+        functions: MuJoCo functions that programs may call, in the library's order.
     """
 
     def __init__(self, version: str | None) -> None:
@@ -132,8 +160,17 @@ class _Native:
         lib.mjnax_outputs.restype = ctypes.c_char_p
         if lib.mjnax_outputs().decode().split(",") != list(OUTPUTS):
             raise RuntimeError("outputs differ from mjnax.env.native.OUTPUTS")
+        lib.mjnax_model_fields.restype = ctypes.c_char_p
+        if lib.mjnax_model_fields().decode().split(",") != list(MODEL_FIELDS):
+            raise RuntimeError("model fields differ from mjnax.env.native.MODEL_FIELDS")
         found = [getattr(mj, name, None) for name in FUNCTIONS]
         fns = [None if fn is None else ctypes.cast(fn, ctypes.c_void_p).value for fn in found]
+        lib.mjnax_functions.restype = ctypes.c_char_p
+        self.functions = tuple(lib.mjnax_functions().decode().split(","))
+        callable_ = [getattr(mj, name, None) for name in self.functions]
+        pointers = [
+            None if fn is None else ctypes.cast(fn, ctypes.c_void_p).value for fn in callable_
+        ]
         self.fixed = [] if version is not None else [ctypes.c_void_p.in_dll(mj, n) for n in FIXED]
         self.also = [value.value for value in self.fixed]
         if self.fixed and os.environ.get("MJNAX_TIMERS", "0") != "1":
@@ -143,6 +180,8 @@ class _Native:
         array = ctypes.c_void_p * len(self.fixed)
         status = lib.mjnax_init(
             (ctypes.c_void_p * len(fns))(*fns),
+            (ctypes.c_void_p * len(pointers))(*pointers),
+            len(pointers),
             array(*[ctypes.addressof(value) for value in self.fixed]),
             array(*self.values),
             array(*self.also),
@@ -153,7 +192,9 @@ class _Native:
             raise RuntimeError(f"MuJoCo {lib.mjnax_version()} lacks a function the library needs")
         lib.mjnax_set_threads.restype = ctypes.c_int
         lib.mjnax_set_threads(_default_threads())
-        lib.mjnax_acquire.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p, ctypes.c_int]
+        i64, ptr, text = ctypes.c_int64, ctypes.c_void_p, ctypes.c_char_p
+        lib.mjnax_acquire.argtypes = [i64, i64, ptr, text, i64]
+        lib.mjnax_check.argtypes = [ptr, i64, ptr, i64, text, i64]
         if version is not None:
             mj.mj_sizeModel.restype = ctypes.c_int
             mj.mj_sizeModel.argtypes = [ctypes.c_void_p]
@@ -335,23 +376,23 @@ class Context:
     The context lives while this object does; executables that call it keep it alive.
 
     Attributes:
-        key: Fingerprint of the model and settings, as two signed 64-bit integers.
+        key: Fingerprint of the model and library, as two signed 64-bit integers.
         target: FFI target of the library that steps the model.
+        functions: MuJoCo functions that programs may call, in the library's order.
         owner: Weak reference to the object whose lifetime bounds the context's.
     """
 
-    def __init__(
-        self, model: Any, contact_forces: bool, version: str | None, owner: Any = None
-    ) -> None:
+    def __init__(self, model: Any, version: str | None, owner: Any = None) -> None:
         """Fingerprint the model and acquire its native context.
 
         Args:
             model: The bindings' ``MjModel``, or the pinned engine's ``Engine``.
-            contact_forces: Run ``mj_rnePostConstraint`` after each step.
             version: The engine's release, or ``None`` for the bindings.
             owner: Object whose lifetime bounds the context's, or ``None``.
 
         Raises:
+            ValueError: If the model has state that programs do not carry between calls:
+                plugin state, delay history, plastic state, sleep, or IPC.
             RuntimeError: If the library is not loaded or the model cannot be copied.
         """
         self.owner = None if owner is None else weakref.ref(owner)
@@ -367,7 +408,7 @@ class Context:
             raw = ctypes.create_string_buffer(size)
             mj.mj_saveModel(address, None, raw, size)
             data = raw.raw
-        digest = hashlib.sha256(f"mjnax {native.target} {int(contact_forces)} ".encode())
+        digest = hashlib.sha256(f"mjnax {native.target} ".encode())
         digest.update(data)
         raw_digest = digest.digest()
         self.key = (
@@ -375,10 +416,13 @@ class Context:
             int.from_bytes(raw_digest[8:16], "little", signed=True),
         )
         self.target = native.target
-        lib = native.lib
-        status = lib.mjnax_acquire(*self.key, address, int(contact_forces))
+        self.functions = native.functions
+        self._lib = lib = native.lib
+        error = ctypes.create_string_buffer(1024)
+        status = lib.mjnax_acquire(*self.key, address, error, len(error))
         if status != 0:
-            raise RuntimeError(f"mjnax could not copy the model (status {status})")
+            reason = error.value.decode()
+            raise (ValueError if status == 2 else RuntimeError)(reason)
         with _live_lock:
             _live.setdefault(self.key, weakref.WeakSet()).add(self)
         weakref.finalize(self, _release, lib, self.key)
@@ -406,44 +450,103 @@ _contexts: weakref.WeakKeyDictionary[Any, Context] = weakref.WeakKeyDictionary()
 _contexts_lock = threading.Lock()
 
 
-def context(owner: Any, model: Any, contact_forces: bool, version: str | None = None) -> Context:
+def context(owner: Any, model: Any, version: str | None = None) -> Context:
     """The context of ``owner``, created on first use and freed with it.
 
     Args:
         owner: Object whose lifetime bounds the context's.
         model: The bindings' ``MjModel``, or the pinned engine's ``Engine``.
-        contact_forces: Run ``mj_rnePostConstraint`` after each step.
         version: The engine's release, or ``None`` for the bindings.
     """
     with _contexts_lock:
         found = _contexts.get(owner)
         if found is None:
-            found = _contexts[owner] = Context(model, contact_forces, version, owner)
+            found = _contexts[owner] = Context(model, version, owner)
         return found
+
+
+def _encode(ctx: Context, program: Program) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """A program as function and field indices, ``(function, times, ...)`` and fields,
+    checked by the library as every call checks it.
+
+    Raises:
+        ValueError: If a name is not one of the library's functions or fields, or the
+            library refuses the program, naming why.
+    """
+    for name, _ in program.calls:
+        if name not in ctx.functions:
+            raise ValueError(f"programs call only {', '.join(ctx.functions)}, not {name}")
+    inputs = (*OUTPUTS, *MODEL_FIELDS)
+    for name in program.inputs:
+        if name not in inputs:
+            raise ValueError(f"{name} is not a field of OUTPUTS or MODEL_FIELDS")
+    calls = tuple(
+        n for name, times in program.calls for n in (ctx.functions.index(name), int(times))
+    )
+    fields = tuple(inputs.index(name) for name in program.inputs)
+    error = ctypes.create_string_buffer(1024)
+    status = ctx._lib.mjnax_check(
+        (ctypes.c_int64 * len(calls))(*calls),
+        len(calls),
+        (ctypes.c_int64 * len(fields))(*fields),
+        len(fields),
+        error,
+        len(error),
+    )
+    if status != 0:
+        raise ValueError(error.value.decode().removeprefix("mjnax: "))
+    return calls, fields
 
 
 def call(
     ctx: Context,
-    op: int,
-    nstep: int,
+    program: Program,
     inputs: Sequence[jax.Array],
     shapes: Sequence[tuple[int, ...]],
+    alternative: tuple[jax.Array, Program, Sequence[jax.Array]] | None = None,
 ) -> list[jax.Array]:
-    """Run ``op`` on one world, or on a batch under ``vmap``.
+    """Run ``program`` on one world, or on a batch under ``vmap``.
 
     Args:
         ctx: Context of the model.
-        op: ``INIT``, ``STEP``, or ``STEP_OR_INIT``.
-        nstep: Physics steps per step.
-        inputs: Float arrays of one world, all of one dtype.
+        program: What to run on each world.
+        inputs: Float arrays of one world, one per input field of the program, all of one
+            dtype.
         shapes: Shapes of the outputs of one world, in the order of ``OUTPUTS``.
+        alternative: ``(flag, program, inputs)``: run that program instead on a world whose
+            scalar ``flag`` is nonzero.
 
     Returns:
         The outputs, of the inputs' dtype.
+
+    Raises:
+        ValueError: If a program is invalid or its inputs do not match its fields.
     """
-    dtype = jnp.result_type(*inputs)
+    calls, fields = _encode(ctx, program)
+    if len(inputs) != len(fields):
+        raise ValueError(f"the program loads {len(fields)} fields, given {len(inputs)} arrays")
+    other: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
+    arrays = list(inputs)
+    if alternative is not None:
+        flag, program_b, inputs_b = alternative
+        other = _encode(ctx, program_b)
+        if not other[0]:
+            raise ValueError("an alternative program must call a function")
+        if len(inputs_b) != len(other[1]):
+            raise ValueError("the alternative program's inputs do not match its fields")
+        arrays = [flag, *inputs_b, *inputs]
+    dtype = jnp.result_type(*arrays)
     outs = tuple((tuple(shape), np.dtype(dtype).name) for shape in shapes)
-    return _p.bind(*inputs, key=ctx.key, target=ctx.target, op=op, nstep=nstep, outs=outs)
+    return _p.bind(
+        *arrays,
+        key=ctx.key,
+        target=ctx.target,
+        program=calls,
+        inputs=fields,
+        alternative=other[0],
+        alternative_inputs=other[1],
+        outs=outs,
+    )
 
 
 # Every live context by key; equal models share a key and one native context. Primitive
@@ -483,9 +586,7 @@ def _impl(*args: Any, **params: Any) -> Any:
 
 
 @_p.def_abstract_eval
-def _abstract(
-    *args: Any, key: tuple[int, int], target: str, op: int, nstep: int, outs: Any
-) -> list[Any]:
+def _abstract(*args: Any, outs: Any, **params: Any) -> list[Any]:
     """Output avals from the declared shapes."""
     return [jax.core.ShapedArray(shape, np.dtype(dtype)) for shape, dtype in outs]
 
@@ -517,14 +618,11 @@ def _lower(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
     ctx.module_context.add_keepalive(context)
     rule = jax.ffi.ffi_lowering(params["target"])
     key_hi, key_lo = params["key"]
-    return rule(
-        ctx,
-        *operands,
-        op=np.int64(params["op"]),
-        key_hi=np.int64(key_hi),
-        key_lo=np.int64(key_lo),
-        nstep=np.int64(params["nstep"]),
-    )
+    ints = {
+        name: np.asarray(params[name], np.int64)
+        for name in ("program", "inputs", "alternative", "alternative_inputs")
+    }
+    return rule(ctx, *operands, key_hi=np.int64(key_hi), key_lo=np.int64(key_lo), **ints)
 
 
 def _refuse(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
