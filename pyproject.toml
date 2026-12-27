@@ -42,8 +42,11 @@ module-root = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not download'"
-markers = ["download: downloads datasets; run with -m download"]
+addopts = "-m 'not download and not slow'"
+markers = [
+    "download: downloads datasets; run with -m download",
+    "slow: compiles MJX for every dmc task; run with -m slow (benchmarks/colab_slow.sh)",
+]
 
 [tool.ty.src]
 exclude = ["dev", "mjweb", "scripts"]

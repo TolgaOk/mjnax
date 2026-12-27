@@ -282,6 +282,7 @@ MJX_REFUSED: dict[tuple[str, str], tuple[type[Exception], str]] = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("backend", [physics.Mjx, WARP])
 @pytest.mark.parametrize("name", NAMES)
 def test_task_runs_on_mjx_backends(name, backend):
