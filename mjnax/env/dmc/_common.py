@@ -56,6 +56,7 @@ def compile_xml(
     mocap: tuple[str, ...] = (),
     edit: Callable[[specs.MjSpec], None] | None = None,
     make: Callable[[ElementTree.Element], None] | None = None,
+    files: dict[str, bytes] | None = None,
 ) -> structs.MjModel:
     """Compile one of dm_control's model files with the shared includes.
 
@@ -75,6 +76,8 @@ def compile_xml(
         make: Change to the parsed model file, for the models that dm_control makes by
             editing its files; it mirrors dm_control's edits element by element, and runs
             after the target moves into its mocap body.
+        files: Files the model reads when compiled, such as meshes, keyed by their paths
+            from the model's directories.
     """
     text = (ASSETS / xml).read_text()
     if make is not None or mocap:
@@ -84,7 +87,7 @@ def compile_xml(
         if make is not None:
             make(root)
         text = ElementTree.tostring(root, encoding="unicode")
-    spec = specs.MjSpec.from_string(text, assets())
+    spec = specs.MjSpec.from_string(text, include=assets(), assets=files)
     spec.option.enableflags &= ~int(enums.mjtEnableBit.mjENBL_ENERGY)
     if edit is not None:
         edit(spec)

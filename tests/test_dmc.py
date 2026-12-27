@@ -31,6 +31,11 @@ SUITE = {
     "dmc/CartpoleTwoPoles": ("cartpole", "two_poles"),
     "dmc/CartpoleThreePoles": ("cartpole", "three_poles"),
     "dmc/CheetahRun": ("cheetah", "run"),
+    "dmc/DogStand": ("dog", "stand"),
+    "dmc/DogWalk": ("dog", "walk"),
+    "dmc/DogTrot": ("dog", "trot"),
+    "dmc/DogRun": ("dog", "run"),
+    "dmc/DogFetch": ("dog", "fetch"),
     "dmc/FingerSpin": ("finger", "spin"),
     "dmc/FingerTurnEasy": ("finger", "turn_easy"),
     "dmc/FingerTurnHard": ("finger", "turn_hard"),
@@ -74,6 +79,8 @@ SUITE = {
 #: platforms, and the ports call XLA; these entries match within ``NUMPY_ULPS`` (see
 #: ``assert_numpy_close``), every other entry and the state bit for bit.
 NUMPY_MATH = {
+    **{f"dmc/Dog{task}": [157, 158, 159] for task in ("Stand", "Walk", "Trot", "Run")},
+    "dmc/DogFetch": [157, 158, 159, *range(223, 232)],
     "dmc/FingerSpin": [7, 8],
     "dmc/FingerTurnEasy": [7, 8, 11],
     "dmc/FingerTurnHard": [7, 8, 11],
@@ -268,6 +275,10 @@ MJX_REFUSED: dict[tuple[str, str], tuple[type[Exception], str]] = {
     ("dmc/PointMassHard", "MjxWarp"): (ValueError, "cannot give each world its own wrap_prm"),
     ("dmc/QuadrupedEscape", "Mjx"): (NotImplementedError, "HFIELD.*CYLINDER.*not implemented"),
     ("dmc/QuadrupedEscape", "MjxWarp"): (ValueError, "cannot give each world its own hfield_data"),
+    **{
+        (f"dmc/Dog{task}", "Mjx"): (ValueError, "no-slip solver")
+        for task in ("Stand", "Walk", "Trot", "Run", "Fetch")
+    },
 }
 
 

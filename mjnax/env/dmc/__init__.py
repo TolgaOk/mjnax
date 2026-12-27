@@ -43,6 +43,7 @@ from mjnax.env.dmc.cartpole import (
     CartpoleTwoPoles,
 )
 from mjnax.env.dmc.cheetah import CheetahRun
+from mjnax.env.dmc.dog import DogFetch, DogRun, DogStand, DogTrot, DogWalk
 from mjnax.env.dmc.finger import FingerSpin, FingerTurnEasy, FingerTurnHard
 from mjnax.env.dmc.fish import FishSwim, FishUpright
 from mjnax.env.dmc.hopper import HopperHop, HopperStand
@@ -79,6 +80,11 @@ RECIPES = (
     CartpoleTwoPoles(),
     CartpoleThreePoles(),
     CheetahRun(),
+    DogStand(),
+    DogWalk(),
+    DogTrot(),
+    DogRun(),
+    DogFetch(),
     FingerSpin(),
     FingerTurnEasy(),
     FingerTurnHard(),
