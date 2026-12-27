@@ -208,20 +208,24 @@ constexpr int kNumFields = sizeof(kFields) / sizeof(kFields[0]);
 
 // Fields of mjModel that a world may carry its own values of (rule 5), in this order:
 // Python's MODEL_FIELDS, read from mjnax_model_fields(). A program names one by kNumFields
-// plus its index here. Each is one that dm_control writes every episode without recomputing
-// anything: the coefficients of point_mass's fixed tendons and quadruped's terrain heights.
+// plus its index here. Each is one that dm_control writes without recomputing anything:
+// the coefficients of point_mass's fixed tendons and quadruped's terrain heights every
+// episode, and the disable flags under which its resets run mj_forward, without actuation.
 struct ModelField {
   const char* name;
   int (*count)(const mjModel*);
   float* (*floats)(const mjModel*);   // the field, if MuJoCo stores it in float
   mjtNum* (*nums)(const mjModel*);    // the field, if MuJoCo stores it in mjtNum
+  int* (*ints)(const mjModel*);       // the field, if MuJoCo stores it in int
 };
 
 const ModelField kModelFields[] = {
     {"hfield_data", [](const mjModel* m) -> int { return m->nhfielddata; },
-     [](const mjModel* m) -> float* { return m->hfield_data; }, nullptr},
+     [](const mjModel* m) -> float* { return m->hfield_data; }, nullptr, nullptr},
     {"wrap_prm", [](const mjModel* m) -> int { return m->nwrap; }, nullptr,
-     [](const mjModel* m) -> mjtNum* { return m->wrap_prm; }},
+     [](const mjModel* m) -> mjtNum* { return m->wrap_prm; }, nullptr},
+    {"disableflags", [](const mjModel*) -> int { return 1; }, nullptr, nullptr,
+     [](const mjModel* m) -> int* { return const_cast<int*>(&m->opt.disableflags); }},
 };
 constexpr int kNumModelFields = sizeof(kModelFields) / sizeof(kModelFields[0]);
 constexpr int kNumInputs = kNumFields + kNumModelFields;
@@ -562,9 +566,12 @@ void LoadModel(const mjModel* m, const ModelField& f, const T* src) {
   if (f.floats != nullptr) {
     float* dst = f.floats(m);
     for (int j = 0; j < n; ++j) dst[j] = static_cast<float>(src[j]);
-  } else {
+  } else if (f.nums != nullptr) {
     mjtNum* dst = f.nums(m);
     for (int j = 0; j < n; ++j) dst[j] = static_cast<mjtNum>(src[j]);
+  } else {
+    int* dst = f.ints(m);
+    for (int j = 0; j < n; ++j) dst[j] = static_cast<int>(src[j]);
   }
 }
 
@@ -579,8 +586,10 @@ void Restore(const mjModel* shared, Own& own, uint32_t loads) {
     int n = f.count(shared);
     if (f.floats != nullptr) {
       std::memcpy(f.floats(own.model), f.floats(shared), sizeof(float) * n);
-    } else {
+    } else if (f.nums != nullptr) {
       std::memcpy(f.nums(own.model), f.nums(shared), sizeof(mjtNum) * n);
+    } else {
+      std::memcpy(f.ints(own.model), f.ints(shared), sizeof(int) * n);
     }
   }
   own.written = loads;

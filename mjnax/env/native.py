@@ -76,9 +76,9 @@ OUTPUTS = (
     "ncon",
     "qacc_warmstart",
 )
-#: Fields of ``mjModel`` that a world may carry its own values of, which programs load into
-#: the thread's own copy of the model; nothing derived from them is recomputed.
-MODEL_FIELDS = ("hfield_data", "wrap_prm")
+#: Fields of ``mjModel`` that programs may load into the thread's own copy of the model;
+#: nothing derived from them is recomputed. ``disableflags`` is ``opt.disableflags``.
+MODEL_FIELDS = ("hfield_data", "wrap_prm", "disableflags")
 FUNCTIONS = (
     "mj_copyModel",
     "mj_deleteModel",

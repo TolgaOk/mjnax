@@ -375,6 +375,15 @@ def _mjx_fields(backend: Any, values: dict[str, jax.Array]) -> dict[str, jax.Arr
     return values
 
 
+def _disabled(model: mjx.Model, flags: int) -> mjx.Model:
+    """``model`` with the disable flags ``flags`` set besides its own."""
+    if not flags:
+        return model
+    opt = model.opt
+    disabled = type(opt.disableflags)(int(opt.disableflags) | flags)
+    return model.replace(opt=opt.replace(disableflags=disabled))
+
+
 def _with_fields(model: mjx.Model, values: dict[str, jax.Array]) -> mjx.Model:
     """``model`` with a world's own values of model fields, at the model's dtypes."""
     if not values:
@@ -572,7 +581,7 @@ def start(
 
 #: Fields of ``mjModel`` that a world may carry its own values of: dm_control writes them each
 #: episode, and nothing derived from them is recomputed when they change.
-MODEL_FIELDS = _ffi.MODEL_FIELDS
+MODEL_FIELDS = ("hfield_data", "wrap_prm")
 
 
 def own_fields(
@@ -633,6 +642,9 @@ class Mjx:
             ``mj_rnePostConstraint`` does.
         step1: End each step with ``mj_step1``, as dm_control does, on MJX's position and
             velocity stages and their sensors.
+        init_disable: MuJoCo disable flags (``mjtDisableBit``) under which ``init`` runs
+            its forward pass, besides the model's own; dm_control's resets disable
+            actuation. Steps run with the model's flags.
 
     Public methods:
         init: Create data at a generalized position and velocity.
@@ -648,6 +660,7 @@ class Mjx:
     mj_model: structs.MjModel
     contact_forces: bool = False
     step1: bool = False
+    init_disable: int = 0
 
     def __post_init__(self) -> None:
         """Validate that the model's solvers are implemented.
@@ -698,7 +711,8 @@ class Mjx:
         )
         own = _mjx_fields(self, own_fields(self.mj_model, model_fields))
         with _FULL_PRECISION():
-            return _mjx_view(mjx.forward(_with_fields(self.model, own), native), None, own)
+            model = _disabled(_with_fields(self.model, own), self.init_disable)
+            return _mjx_view(mjx.forward(model, native), None, own)
 
     def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
@@ -772,6 +786,9 @@ class MjxWarp:
             implementation has no separate stages, so this runs its ``forward`` at the new
             state and keeps what ``mj_step1`` does not compute from the step; it costs
             about one more physics step per step.
+        init_disable: MuJoCo disable flags (``mjtDisableBit``) under which ``init`` runs
+            its forward pass, besides the model's own; dm_control's resets disable
+            actuation. Steps run with the model's flags.
         naconmax: Contact capacity across all worlds of a batch.
         njmax: Constraint capacity per world.
 
@@ -789,6 +806,7 @@ class MjxWarp:
     mj_model: structs.MjModel
     contact_forces: bool = False
     step1: bool = False
+    init_disable: int = 0
     _: dataclasses.KW_ONLY  # (just learned this cool trick)
     naconmax: int
     njmax: int
@@ -847,7 +865,8 @@ class MjxWarp:
                 raise ValueError(
                     f"MjxWarp cannot give each world its own {name}: mujoco_warp does not batch it"
                 )
-        return _mjx_view(mjx.forward(_with_fields(self.model, own), native), None, own)
+        model = _disabled(_with_fields(self.model, own), self.init_disable)
+        return _mjx_view(mjx.forward(model, native), None, own)
 
     def step(self, data: Data[mjx.Data], ctrl: chex.Array, nstep: int) -> Data[mjx.Data]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
@@ -992,6 +1011,9 @@ class Mujoco:
         contact_forces: Compute ``cfrc_ext`` after each step with
             ``mj_rnePostConstraint``.
         step1: End each step with ``mj_step1``, as dm_control does, in the same ffi call.
+        init_disable: MuJoCo disable flags (``mjtDisableBit``) under which ``init`` runs
+            its forward pass, besides the model's own; dm_control's resets disable
+            actuation. Steps run with the model's flags.
         engine: Pinned MuJoCo release to step instead of the installed one.
 
     Public methods:
@@ -1022,6 +1044,7 @@ class Mujoco:
     mj_model: structs.MjModel
     contact_forces: bool = False
     step1: bool = False
+    init_disable: int = 0
     engine: Engine | None = None
 
     def __post_init__(self) -> None:
@@ -1068,9 +1091,21 @@ class Mujoco:
             self.mj_model, qpos, qvel, act=act, mocap_pos=mocap_pos, mocap_quat=mocap_quat
         )
         own = own_fields(self.mj_model, model_fields)
-        program = _ffi.Program(_INIT.calls, (*_INIT.inputs, *own))
-        data = self._call(program, (*fresh.values(), *own.values()))
-        return dataclasses.replace(data, model_fields=own)
+        program, inputs = self._init(fresh, own)
+        return dataclasses.replace(self._call(program, inputs), model_fields=own)
+
+    def _init(
+        self, fresh: dict[str, chex.Array], own: dict[str, jax.Array]
+    ) -> tuple[_ffi.Program, tuple[chex.Array, ...]]:
+        """The program of ``init`` and its inputs: write the start, the world's model
+        fields, and, if ``init_disable`` sets any, the model's disable flags and those, then
+        compute every quantity."""
+        inputs = (*fresh.values(), *own.values())
+        if not self.init_disable:
+            return _ffi.Program(_INIT.calls, (*_INIT.inputs, *own)), inputs
+        flags = jnp.asarray([int(self.mj_model.opt.disableflags) | int(self.init_disable)])
+        program = _ffi.Program(_INIT.calls, (*_INIT.inputs, *own, "disableflags"))
+        return program, (*inputs, flags)
 
     def step(self, data: Data[jax.Array], ctrl: chex.Array, nstep: int) -> Data[jax.Array]:
         """Hold ``ctrl: (nu,)`` for ``nstep`` physics steps."""
@@ -1121,8 +1156,7 @@ class Mujoco:
         )
         own = own_fields(self.mj_model, model_fields)
         carried = _where_fields(done, own, data.model_fields)
-        init = _ffi.Program(_INIT.calls, (*_INIT.inputs, *own))
-        restart = (done, init, (*fresh.values(), *own.values()))
+        restart = (done, *self._init(fresh, own))
         out = self._call(self._stepping(nstep, data), self._step_inputs(data, ctrl), restart)
         return dataclasses.replace(out, model_fields=carried)
 

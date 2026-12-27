@@ -7,7 +7,9 @@ compare the ffi library against it bit for bit.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import functools
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -113,6 +115,13 @@ class HostMujoco(Mujoco):
             ctrl,
         )
 
+    @functools.cached_property
+    def _init_model(self) -> Any:
+        """The model under which ``init`` runs its forward pass: ``init_disable`` set."""
+        model = copy.deepcopy(self.mj_model)
+        model.opt.disableflags |= self.init_disable
+        return model
+
     def _bit_shapes(self, dtype: np.dtype) -> Data[jax.ShapeDtypeStruct]:
         """Shapes of the bits of the data of one world at ``dtype``."""
         mj_data = structs.MjData(self.mj_model)
@@ -181,14 +190,14 @@ class HostMujoco(Mujoco):
         *,
         nstep: int,
     ) -> None:
-        """Set the start, run ``mj_forward``, and export world ``i``."""
+        """Set the start, run ``mj_forward`` under ``init_disable``, and export world ``i``."""
         functions.mj_resetData(self.mj_model, scratch)
         scratch.qpos[:] = qpos
         scratch.qvel[:] = qvel
         scratch.act[:] = act
         scratch.mocap_pos[:] = mocap_pos
         scratch.mocap_quat[:] = mocap_quat
-        functions.mj_forward(self.mj_model, scratch)
+        functions.mj_forward(self._init_model, scratch)
         self._export(scratch, out, i)
 
     def _world_step(
@@ -245,4 +254,9 @@ class HostMujoco(Mujoco):
 def host(sim: Mujoco) -> HostMujoco:
     """The reference backend of ``sim``."""
     assert sim.engine is None, "the host reference steps only the installed MuJoCo"
-    return HostMujoco(sim.mj_model, contact_forces=sim.contact_forces, step1=sim.step1)
+    return HostMujoco(
+        sim.mj_model,
+        contact_forces=sim.contact_forces,
+        step1=sim.step1,
+        init_disable=sim.init_disable,
+    )

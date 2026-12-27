@@ -290,6 +290,38 @@ def test_init_writes_activations_before_the_forward_pass(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_init_runs_its_forward_pass_under_its_disable_flags(backend):
+    """As dm_control's ``after_reset``: no actuator forces at the start, while the
+    activations stay for the steps, which run with the model's flags."""
+    mj_model = structs.MjModel.from_xml_string(FILTER_XML)
+    actuation = int(enums.mjtDisableBit.mjDSBL_ACTUATION)
+    plain, after_reset = backend(mj_model), backend(mj_model, init_disable=actuation)
+    zeros, act = jnp.zeros(1), jnp.array([0.7])
+    start = after_reset.init(zeros, zeros, act=act)
+    np.testing.assert_allclose(start.act, [0.7], atol=1e-7)
+    np.testing.assert_allclose(start.qfrc_actuator, [0.0])
+    step = jax.jit(lambda p, d: p.step(d, jnp.zeros(1), 3), static_argnums=0)
+    stepped = step(after_reset, start)
+    np.testing.assert_allclose(stepped.qpos, step(plain, plain.init(zeros, zeros, act=act)).qpos)
+    assert abs(float(stepped.qpos[0])) > 0
+    assert int(mj_model.opt.disableflags) & actuation == 0
+
+
+def test_a_restart_runs_its_forward_pass_under_the_disable_flags():
+    with jax.enable_x64(True):
+        mj_model = structs.MjModel.from_xml_string(FILTER_XML)
+        phys = physics.Mujoco(mj_model, init_disable=int(enums.mjtDisableBit.mjDSBL_ACTUATION))
+        zeros = jnp.zeros((2, 1))
+        data = jax.vmap(lambda q: phys.init(q, q))(zeros)
+        fused = jax.vmap(
+            lambda d, f, q: phys.step_or_init(d, jnp.ones(1), 2, f, q, q, act=jnp.array([0.7]))
+        )(data, jnp.array([True, False]), zeros)
+        np.testing.assert_allclose(fused.act[0], [0.7])
+        np.testing.assert_allclose(fused.qfrc_actuator[0], [0.0])
+        assert abs(float(fused.qfrc_actuator[1, 0])) > 0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_init_checks_mocap_shapes(backend):
     phys = backend(structs.MjModel.from_xml_string(SLAB_XML))
     qpos, qvel = jnp.asarray(phys.mj_model.qpos0), jnp.zeros(phys.mj_model.nv)
