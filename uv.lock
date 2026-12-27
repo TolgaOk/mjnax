@@ -1902,7 +1902,7 @@ source = { editable = "engines" }
 
 [[package]]
 name = "mjweb"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "mjweb" }
 dependencies = [
     { name = "mujoco" },

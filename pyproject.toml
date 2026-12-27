@@ -30,7 +30,7 @@ warp = [
     "warp-lang==1.19.0",
 ]
 mjweb = [
-    "mjweb>=0.1.0,<0.2",
+    "mjweb>=0.2.0,<0.3",
 ]
 
 [build-system]
