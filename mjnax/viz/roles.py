@@ -38,12 +38,16 @@ def _actuated_trees(mj_model: structs.MjModel) -> set[int]:
     return {int(mj_model.body_rootid[body]) for body in bodies}
 
 
+#: Geom types that are ground when welded to the world.
+_GROUND_TYPES = frozenset(int(t) for t in (enums.mjtGeom.mjGEOM_PLANE, enums.mjtGeom.mjGEOM_HFIELD))
+
+
 def roles(mj_model: structs.MjModel) -> list[Role]:
     """Role of every geom, by the first rule that holds.
 
     1. ``target``: a target material, "target" or "goal" in the geom's or body's name, or
        a body moved by mocap.
-    2. ``ground``: a plane welded to the world.
+    2. ``ground``: a plane or height field welded to the world.
     3. ``fixture``: any other geom welded to the world.
     4. ``object``: a geom of a kinematic tree that no actuator drives.
     5. ``effector``: an effector material, such as the DeepMind Control Suite's.
@@ -64,7 +68,7 @@ def roles(mj_model: structs.MjModel) -> list[Role]:
             or mj_model.body_mocapid[root] >= 0
         ):
             result.append("target")
-        elif static and mj_model.geom_type[geom] == enums.mjtGeom.mjGEOM_PLANE:
+        elif static and int(mj_model.geom_type[geom]) in _GROUND_TYPES:
             result.append("ground")
         elif static:
             result.append("fixture")

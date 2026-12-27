@@ -125,6 +125,10 @@ def test_theme_rejects_a_theme_with_two_lights(tmp_path):
         Theme.load(theme)
 
 
+def test_height_fields_welded_to_the_world_are_ground():
+    assert _roles("dmc/QuadrupedEscape")["terrain"] == "ground"
+
+
 def test_roles_follow_structure_and_names():
     assert set(_roles("gymnasium/Hopper-v5").values()) == {"ground", "agent"}
     pusher = _roles("gymnasium/Pusher-v5")
