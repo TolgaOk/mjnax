@@ -1,7 +1,7 @@
 // Stress the native pool from several caller threads with batches of mixed sizes,
 // and check every world against a one-thread reference, bit for bit.
 //
-// Build with ThreadSanitizer through native/tests/stress.py; usage:
+// Build with ThreadSanitizer through engines/tests/stress.py; usage:
 //     pool_stress MODEL.xml POOL_SIZE CALLERS ITERATIONS
 
 #include "../src/mjnax_ffi.cc"
@@ -49,7 +49,7 @@ const int64_t kInputs[] = {FieldIndex("qpos"),       FieldIndex("qvel"),
                            FieldIndex("act"),        FieldIndex("time"),
                            FieldIndex("mocap_pos"),  FieldIndex("mocap_quat"),
                            FieldIndex("qacc_warmstart"), FieldIndex("ctrl")};
-constexpr int kNumInputs = sizeof(kInputs) / sizeof(kInputs[0]);
+constexpr int kProgramInputs = sizeof(kInputs) / sizeof(kInputs[0]);
 
 struct Batch {
   std::vector<std::vector<double>> in, out;
@@ -59,7 +59,7 @@ struct Batch {
 
 Batch Make(const mjModel* m, int64_t size) {
   Batch b;
-  for (int k = 0; k < kNumInputs; ++k) b.in.emplace_back(size * kFields[kInputs[k]].count(m));
+  for (int k = 0; k < kProgramInputs; ++k) b.in.emplace_back(size * kFields[kInputs[k]].count(m));
   for (int k = 0; k < kNumFields; ++k) b.out.emplace_back(size * kFields[k].count(m));
   for (auto& v : b.in) b.in_ptrs.push_back(v.data());
   for (auto& v : b.out) b.out_ptrs.push_back(v.data());
@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
   }
   Context* ctx = Lookup({1, 2}).get();
   Program step;
-  if (!Decode(kCalls, 4, kInputs, kNumInputs, 0, step).empty()) return 2;
+  if (!Decode(kCalls, 4, kInputs, kProgramInputs, 0, step).empty()) return 2;
 
   // Inputs of the largest batch, and its one-thread reference outputs.
   const int64_t kMax = 300;
@@ -115,7 +115,8 @@ int main(int argc, char** argv) {
     job.in = full.in_ptrs.data();
     job.out = ref.out_ptrs.data();
     mjData* d = mj_makeData(m);
-    for (int64_t i = 0; i < kMax; ++i) World<double>(job, d, i);
+    Own own;  // unused: the step loads no model fields
+    for (int64_t i = 0; i < kMax; ++i) World<double>(job, d, own, i);
     mj_deleteData(d);
   }
 
@@ -128,10 +129,10 @@ int main(int argc, char** argv) {
       for (int it = 0; it < iterations; ++it) {
         int64_t size = sizes[local() % (sizeof(sizes) / sizeof(sizes[0]))];
         Batch b = Make(m, size);
-        for (int k = 0; k < kNumInputs; ++k) {
+        for (int k = 0; k < kProgramInputs; ++k) {
           std::copy(full.in[k].begin(), full.in[k].begin() + b.in[k].size(), b.in[k].begin());
         }
-        if (mjnax_run_batch(1, 2, kCalls, 4, kInputs, kNumInputs, size, b.in_ptrs.data(),
+        if (mjnax_run_batch(1, 2, kCalls, 4, kInputs, kProgramInputs, size, b.in_ptrs.data(),
                             b.out_ptrs.data()) != 0) {
           ++failures;
           continue;
@@ -149,13 +150,13 @@ int main(int argc, char** argv) {
 
   // Steady state: repeated batches on warm scratch data allocate nothing.
   Batch steady = Make(m, kMax);
-  for (int k = 0; k < kNumInputs; ++k) steady.in[k] = full.in[k];
-  for (int k = 0; k < kNumInputs; ++k) steady.in_ptrs[k] = steady.in[k].data();
-  mjnax_run_batch(1, 2, kCalls, 4, kInputs, kNumInputs, kMax, steady.in_ptrs.data(),
+  for (int k = 0; k < kProgramInputs; ++k) steady.in[k] = full.in[k];
+  for (int k = 0; k < kProgramInputs; ++k) steady.in_ptrs[k] = steady.in[k].data();
+  mjnax_run_batch(1, 2, kCalls, 4, kInputs, kProgramInputs, kMax, steady.in_ptrs.data(),
                   steady.out_ptrs.data());
   size_t before = HeapBlocks();
   for (int it = 0; it < 50; ++it) {
-    mjnax_run_batch(1, 2, kCalls, 4, kInputs, kNumInputs, kMax, steady.in_ptrs.data(),
+    mjnax_run_batch(1, 2, kCalls, 4, kInputs, kProgramInputs, kMax, steady.in_ptrs.data(),
                     steady.out_ptrs.data());
   }
   long long heap = static_cast<long long>(HeapBlocks()) - static_cast<long long>(before);
