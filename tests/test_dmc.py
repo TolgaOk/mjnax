@@ -185,6 +185,27 @@ def mocap_names(mj_model: Any) -> tuple[str, ...]:
     return tuple(mj_model.body(b).name for mocap, b in bodies if mocap >= 0)
 
 
+def test_dog_assets_come_out_of_the_wheel_checked(tmp_path):
+    import hashlib
+    import zipfile
+
+    from mjnax.env.dmc import dog
+
+    wheel = tmp_path / "dm_control.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("dm_control/suite/dog_assets/a.stl", b"bone")
+        archive.writestr("dm_control/suite/dog_assets/b.png", b"fur")
+    digests = {
+        name: hashlib.sha256(body).hexdigest()
+        for name, body in [("a.stl", b"bone"), ("b.png", b"fur")]
+    }
+    dog.unpack(wheel, digests, tmp_path / "assets")
+    assert (tmp_path / "assets" / "a.stl").read_bytes() == b"bone"
+    assert sorted(p.name for p in (tmp_path / "assets").iterdir()) == ["a.stl", "b.png"]
+    with pytest.raises(ValueError, match="SHA-256"):
+        dog.unpack(wheel, {"a.stl": "0" * 64}, tmp_path / "other")
+
+
 def test_terrain_zoom_matches_scipy():
     from scipy import ndimage
 

@@ -1,16 +1,21 @@
 """Dog: stand, walk, trot, run, or fetch a ball, ported from ``dm_control.suite.dog``.
 
 The dog's meshes and textures, 20 MB, are not shipped: the first model that needs them
-downloads them from dm_control's repository at the release the ports follow, checks each
-against its SHA-256 digest, and keeps them in ``mjnax.data.cache_dir()``.
+downloads dm_control's wheel of the release the ports follow from PyPI, in one request,
+takes them out of it, checks each against its SHA-256 digest, and keeps them in
+``mjnax.data.cache_dir()``.
 """
 
 from __future__ import annotations
 
-import concurrent.futures
 import dataclasses
 import functools
+import hashlib
 import math
+import tempfile
+import zipfile
+from collections.abc import Mapping
+from pathlib import Path
 from typing import ClassVar
 from xml.etree import ElementTree
 
@@ -35,31 +40,65 @@ _STAND_HEIGHT_FRACTION = 0.9
 _WALK_SPEED = 1
 _TROT_SPEED = 3
 _RUN_SPEED = 9
-#: dm_control release whose dog meshes and textures the tasks download.
+#: dm_control release whose dog meshes and textures the tasks use, its wheel on PyPI, the
+#: wheel's SHA-256 digest, and where in the wheel the dog's files are.
 _RELEASE = "1.0.53"
-_URL = (
-    "https://raw.githubusercontent.com/google-deepmind/dm_control/{}/dm_control/suite/dog_assets/{}"
+_WHEEL = (
+    "https://files.pythonhosted.org/packages/41/f1/"
+    "42bc74d10b629961d7d426c170f062fd5dfcdb620938cd8ce94d72842aa1/dm_control-1.0.53-py3-none-any.whl"
 )
+_WHEEL_SHA256 = "b92f55b40a86f0004c139436fdef5fd635f2e2a9e3a8608f59028516db6e6b3a"
+_MEMBER = "dm_control/suite/dog_assets/{}"
 
 
 @functools.cache
 def files() -> dict[str, bytes]:
-    """The dog's meshes and textures, keyed by file name, downloaded once and checked; the
-    model reads them from its mesh and texture directory, ``dog_assets/``.
+    """The dog's meshes and textures, keyed by file name, taken out of dm_control's wheel
+    once and checked; the model reads them from its mesh and texture directory,
+    ``dog_assets/``.
 
     Raises:
-        ValueError: If a file does not match its SHA-256 digest.
+        ValueError: If the wheel or a file does not match its SHA-256 digest.
     """
     manifest = (_common.ASSETS / "dog_assets.sha256").read_text().split()
     digests = dict(zip(manifest[1::2], manifest[::2], strict=True))
     root = cache_dir() / "dmc" / f"dm_control-{_RELEASE}" / "dog_assets"
+    if not all((root / name).exists() for name in digests):
+        wheel = fetch(_WHEEL, root.parent / _WHEEL.rsplit("/", 1)[1], _WHEEL_SHA256)
+        unpack(wheel, digests, root)
+    return {name: _checked(root / name, digest) for name, digest in digests.items()}
 
-    def one(name: str) -> bytes:
-        return fetch(_URL.format(_RELEASE, name), root / name, digests[name]).read_bytes()
 
-    # A few connections at once: GitHub's raw file server refuses many from one address.
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        return dict(zip(digests, pool.map(one, digests), strict=True))
+def unpack(wheel: Path, digests: Mapping[str, str], root: Path) -> None:
+    """Write the dog's files that ``digests`` names out of dm_control's ``wheel`` into
+    ``root``, each checked against its digest and moved into place whole.
+
+    Raises:
+        ValueError: If a file does not match its digest.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(wheel) as archive:
+        for name, digest in digests.items():
+            content = archive.read(_MEMBER.format(name))
+            if hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError(
+                    f"{name} in {wheel.name} does not match its SHA-256 digest {digest}"
+                )
+            with tempfile.NamedTemporaryFile(dir=root, delete=False) as part:
+                part.write(content)
+            Path(part.name).replace(root / name)
+
+
+def _checked(path: Path, digest: str) -> bytes:
+    """The content of a cached file, if it matches its digest.
+
+    Raises:
+        ValueError: If it does not.
+    """
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError(f"{path} does not match its SHA-256 digest {digest}; delete it to retry")
+    return content
 
 
 def _make(root: ElementTree.Element, floor_size: float, remove_ball: bool) -> None:
