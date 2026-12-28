@@ -57,7 +57,8 @@ def files() -> dict[str, bytes]:
     def one(name: str) -> bytes:
         return fetch(_URL.format(_RELEASE, name), root / name, digests[name]).read_bytes()
 
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    # A few connections at once: GitHub's raw file server refuses many from one address.
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
         return dict(zip(digests, pool.map(one, digests), strict=True))
 
 
