@@ -132,7 +132,7 @@ def cpu() -> None:
         except Exception as error:  # noqa: BLE001
             failed[run] = error
     threads = native.threads()
-    cpus = len(os.sched_getaffinity(0))  # ty: ignore[unresolved-attribute]
+    cpus = os.process_cpu_count() or 1
     print(f"usable cpus {cpus} affinity, ffi threads {threads}", flush=True)
     samples: dict = {run: [] for run in loads}
     finite = dict.fromkeys(loads, True)

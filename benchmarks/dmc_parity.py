@@ -53,7 +53,7 @@ def usable_cpus() -> int:
     """The CPUs this process may run on, within its cgroup's CPU quota (v2 or v1)."""
     from mjnax.env import native
 
-    count = len(os.sched_getaffinity(0))  # ty: ignore[unresolved-attribute]
+    count = os.process_cpu_count() or 1
     return min(count, native._quota_cpus() or count)
 
 
