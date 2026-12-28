@@ -1,4 +1,4 @@
-"""Roles of the geoms of a model, which decide their look in a theme."""
+"""Roles of the geoms and skins of a model, which decide their look in a theme."""
 
 from __future__ import annotations
 
@@ -38,12 +38,16 @@ def _actuated_trees(mj_model: structs.MjModel) -> set[int]:
     return {int(mj_model.body_rootid[body]) for body in bodies}
 
 
+#: Geom types that are ground when welded to the world.
+_GROUND_TYPES = frozenset(int(t) for t in (enums.mjtGeom.mjGEOM_PLANE, enums.mjtGeom.mjGEOM_HFIELD))
+
+
 def roles(mj_model: structs.MjModel) -> list[Role]:
     """Role of every geom, by the first rule that holds.
 
     1. ``target``: a target material, "target" or "goal" in the geom's or body's name, or
        a body moved by mocap.
-    2. ``ground``: a plane welded to the world.
+    2. ``ground``: a plane or height field welded to the world.
     3. ``fixture``: any other geom welded to the world.
     4. ``object``: a geom of a kinematic tree that no actuator drives.
     5. ``effector``: an effector material, such as the DeepMind Control Suite's.
@@ -64,7 +68,7 @@ def roles(mj_model: structs.MjModel) -> list[Role]:
             or mj_model.body_mocapid[root] >= 0
         ):
             result.append("target")
-        elif static and mj_model.geom_type[geom] == enums.mjtGeom.mjGEOM_PLANE:
+        elif static and int(mj_model.geom_type[geom]) in _GROUND_TYPES:
             result.append("ground")
         elif static:
             result.append("fixture")
@@ -74,4 +78,17 @@ def roles(mj_model: structs.MjModel) -> list[Role]:
             result.append("effector")
         else:
             result.append("agent")
+    return result
+
+
+def skin_roles(mj_model: structs.MjModel) -> list[Role]:
+    """Role of every skin: ``agent`` if an actuator drives the tree of one of its bones'
+    bodies, ``object`` otherwise, as for geoms."""
+    actuated = _actuated_trees(mj_model)
+    result: list[Role] = []
+    for skin in range(mj_model.nskin):
+        start = mj_model.skin_boneadr[skin]
+        bodies = mj_model.skin_bonebodyid[start : start + mj_model.skin_bonenum[skin]]
+        driven = any(int(mj_model.body_rootid[body]) in actuated for body in bodies)
+        result.append("agent" if driven else "object")
     return result

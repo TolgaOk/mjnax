@@ -13,16 +13,19 @@ It provides a C++ CPU backend built on `jax.ffi`, plus the [`mjx`](https://mujoc
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/d4rl_ant-expert-v2.gif" width="120" alt="d4rl/ant-expert-v2">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/playground_FingerTurnHard.gif" width="120" alt="playground/FingerTurnHard">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/gymnasium_InvertedDoublePendulum-v5.gif" width="120" alt="gymnasium/InvertedDoublePendulum-v5">
+<img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/dmc_DogRun.gif" width="120" alt="dmc/DogRun">
 <br>
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/minari_pusher-expert-v0.gif" width="120" alt="minari/pusher-expert-v0">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/d4rl_halfcheetah-expert-v2.gif" width="120" alt="d4rl/halfcheetah-expert-v2">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/playground_BallInCup.gif" width="120" alt="playground/BallInCup">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/gymnasium_Swimmer-v5.gif" width="120" alt="gymnasium/Swimmer-v5">
+<img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/dmc_QuadrupedEscape.gif" width="120" alt="dmc/QuadrupedEscape">
 <br>
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/minari_hopper-expert-v0.gif" width="120" alt="minari/hopper-expert-v0">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/d4rl_walker2d-expert-v2.gif" width="120" alt="d4rl/walker2d-expert-v2">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/playground_FishSwim.gif" width="120" alt="playground/FishSwim">
 <img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/gymnasium_HumanoidStandup-v5.gif" width="120" alt="gymnasium/HumanoidStandup-v5">
+<img src="https://raw.githubusercontent.com/TolgaOk/mjnax/main/docs/clips/dmc_StackerStack4.gif" width="120" alt="dmc/StackerStack4">
 </p>
 
 `mjnax` comes with [`mjweb`](https://github.com/TolgaOk/mjnax/blob/main/mjweb/README.md), a *web renderer* that gives all environments a unified look for "human" visualization (GIFs above are rendered with `mjweb`). Try the [Humanoid live](https://tolgaok.github.io/mjnax/minari_humanoid-expert-v0.html) in your browser.

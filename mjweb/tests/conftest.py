@@ -1,8 +1,8 @@
-"""A small bundle: a free body with a hinged arm, a mocap target, and an infinite floor.
+"""Small bundles. The first: a free body with a hinged arm, a mocap target, and an infinite floor.
 
 The floor has a checker texture and the arm a textured mesh; a site and a collision geom are
 hidden, the target overrides its material's colour, and a tendon ties the hidden site to the
-arm's tip.
+arm's tip. The second: a height field and a skin on two bones.
 """
 
 import json
@@ -93,3 +93,61 @@ def write_bundle(path: Path, steps: int = 6, dt: float = 0.1, label: str | None 
 @pytest.fixture
 def bundle_path(tmp_path: Path) -> Path:
     return write_bundle(tmp_path / "clip")
+
+
+SHAPES = """
+<mujoco>
+  <asset>
+    <hfield name="hill" nrow="3" ncol="4" size="1.5 1 0.4 0.1"
+            elevation="0 0 0 0  0 1 0.5 0  0 0 0 0"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.2 0.2 0.2" rgb2="0.6 0.6 0.6"
+             width="8" height="8"/>
+    <material name="grid" texture="grid" texrepeat="2 2"/>
+  </asset>
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1"/>
+    <camera name="view" pos="0 -4 2" xyaxes="1 0 0 0 0.45 0.9"/>
+    <geom name="ground" type="hfield" hfield="hill" material="grid"/>
+    <body name="upper" pos="0 0 1">
+      <freejoint/>
+      <geom name="shoulder" size="0.05" group="3"/>
+      <body name="lower" pos="0.5 0 0">
+        <joint name="elbow" axis="0 1 0"/>
+        <geom name="wrist" size="0.05" group="3"/>
+      </body>
+    </body>
+  </worldbody>
+  <deformable>
+    <skin name="sleeve" material="grid" rgba="0.8 0.4 0.3 1"
+          vertex="0 -0.1 1  0 0.1 1  0.5 -0.1 1  0.5 0.1 1  1 -0.1 1  1 0.1 1"
+          texcoord="0 0  0 1  0.5 0  0.5 1  1 0  1 1" face="0 2 1  1 2 3  2 4 3  3 4 5">
+      <bone body="upper" bindpos="0 0 1" bindquat="1 0 0 0" vertid="0 1 2 3"
+            vertweight="1 1 0.5 0.5"/>
+      <bone body="lower" bindpos="0.5 0 1" bindquat="1 0 0 0" vertid="2 3 4 5"
+            vertweight="0.5 0.5 1 1"/>
+    </skin>
+  </deformable>
+</mujoco>
+"""
+
+
+def write_shapes_bundle(path: Path, steps: int = 6, dt: float = 0.1) -> Path:
+    """Write a bundle of a height field and a skin on two bones: the upper bone rises and
+    turns, and the lower one bends at the elbow."""
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "scene.xml").write_text(SHAPES)
+    time = np.arange(steps) * dt
+    qpos = np.zeros((steps, 8))
+    qpos[:, 2] = 1 + time
+    qpos[:, 3:7] = _quat(time)
+    qpos[:, 7] = np.sin(5 * time)
+    pq.write_table(
+        pa.table({"time": pa.array(time), "qpos": _column(qpos)}), path / "motion.parquet"
+    )
+    (path / "meta.json").write_text(json.dumps({"version": 1, "camera": "view"}))
+    return path
+
+
+@pytest.fixture
+def shapes_path(tmp_path: Path) -> Path:
+    return write_shapes_bundle(tmp_path / "shapes")

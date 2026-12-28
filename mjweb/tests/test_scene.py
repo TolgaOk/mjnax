@@ -5,6 +5,7 @@ import io
 
 import numpy as np
 import pytest
+from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 from PIL import Image
@@ -149,3 +150,59 @@ def test_tendons_run_between_their_sites(bundle, scene):
         frames.pose(mj_model, mj_data, frame)
         np.testing.assert_allclose(scene.paths[frame, leash.start, 0], mj_data.site("hidden").xpos)
         np.testing.assert_allclose(scene.paths[frame, leash.start, 1], mj_data.site("tip").xpos)
+
+
+@pytest.fixture
+def shapes(shapes_path) -> Scene:
+    return Scene.of(Bundle.read(shapes_path), fps=20)
+
+
+def test_height_fields_are_meshes_of_their_top_surface(shapes):
+    item = _item(shapes, "ground")
+    assert item.shape == "mesh" and item.texture is not None
+    mesh = shapes.meshes[item.mesh]
+    assert len(mesh.position) == 12 and len(mesh.index) == 12
+    np.testing.assert_allclose(mesh.position[0], [-1.5, -1.0, 0.0])
+    np.testing.assert_allclose(mesh.position[11], [1.5, 1.0, 0.0])
+    np.testing.assert_allclose(mesh.position[5], [-0.5, 0.0, 0.4])
+    np.testing.assert_allclose(mesh.uv, mesh.position[:, :2])
+    np.testing.assert_allclose(item.repeat, [2 / 3, 1.0])
+    assert shapes.skipped == ()
+
+
+def test_skins_deform_as_mujoco_draws_them(shapes_path, shapes):
+    bundle = Bundle.read(shapes_path)
+    mj_model = bundle.spec().compile()
+    mj_data = structs.MjData(mj_model)
+    frames = Frames.sample(mj_model, bundle, fps=20)
+    drawn = structs.MjvScene(mj_model, 100)
+    (skin,) = shapes.skins
+    for frame in (0, 5, 10):
+        frames.pose(mj_model, mj_data, frame)
+        functions.mjv_updateScene(
+            mj_model, mj_data, structs.MjvOption(), None, structs.MjvCamera(),
+            int(enums.mjtCatBit.mjCAT_ALL), drawn,
+        )  # fmt: skip
+        expected = np.asarray(drawn.skinvert).reshape(-1, 3)
+        np.testing.assert_allclose(skin.deform(shapes.pose[frame]), expected, atol=1e-6)
+
+
+def test_skin_bones_are_bodies_whose_motion_holds_the_reach(shapes):
+    (skin,) = shapes.skins
+    assert [shapes.bodies[b] for b in skin.bones] == ["upper", "lower"]
+    assert skin.texture is not None and skin.uv is not None
+    np.testing.assert_allclose(skin.rgba, [0.8, 0.4, 0.3, 1.0], rtol=1e-6)
+    far = max(
+        np.linalg.norm(skin.deform(shapes.pose[f]) - shapes.focus[f], axis=1).max()
+        for f in range(len(shapes.time))
+    )
+    assert shapes.reach >= far - 1e-9
+
+
+def test_pack_describes_skins(shapes):
+    description, _ = shapes.pack()
+    (skin,) = description["skins"]
+    assert skin["bones"] == list(shapes.skins[0].bones)
+    assert skin["position"]["shape"] == [6, 3] and skin["index"]["shape"] == [4, 3]
+    assert skin["count"]["shape"] == [2] and skin["vertex"]["shape"] == [8]
+    assert skin["uv"]["shape"] == [6, 2] and skin["texture"] == shapes.skins[0].texture

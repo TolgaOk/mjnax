@@ -10,6 +10,7 @@ description = "MuJoCo environments and offline datasets as JAX components."
 license = "MIT AND Apache-2.0"
 license-files = [
     "LICENSE",
+    "mjnax/assets/dmc/LICENSE",
     "mjnax/assets/gym/LICENSE",
     "mjnax/assets/gym/original/LICENSE",
     "mjnax/assets/gymnasium/LICENSE",
@@ -29,7 +30,7 @@ warp = [
     "warp-lang==1.19.0",
 ]
 mjweb = [
-    "mjweb>=0.1.0,<0.2",
+    "mjweb>=0.2.0,<0.3",
 ]
 
 [build-system]
@@ -41,8 +42,11 @@ module-root = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not download'"
-markers = ["download: downloads datasets; run with -m download"]
+addopts = "-m 'not download and not slow'"
+markers = [
+    "download: downloads datasets; run with -m download",
+    "slow: compiles MJX for every dmc task; run with -m slow (benchmarks/colab_slow.sh)",
+]
 
 [tool.ty.src]
 exclude = ["dev", "mjweb", "scripts"]
@@ -80,6 +84,7 @@ dev = [
     "warp-lang==1.19.0",
 ]
 reference = [
+    "dm-control==1.0.53",
     "gymnasium[mujoco]==1.4.0",
     "playground==0.2.0",
 ]
@@ -90,6 +95,8 @@ scripts = [
 
 [tool.uv]
 default-groups = ["dev", "reference"]
+# dm-control's suite never imports labmaze, which has no wheels for Python 3.13.
+override-dependencies = ["labmaze; sys_platform == 'never'"]
 
 [tool.uv.workspace]
 members = ["mjweb", "engines"]

@@ -1,6 +1,6 @@
 /**
  * The motion of a scene: stored frames of the moving bodies, the tendon paths, the focus and the
- * camera, posed at any time, between stored frames by lerp and slerp.
+ * camera, posed at any time, between stored frames by lerp and slerp; skins follow the bodies.
  */
 import * as THREE from 'three';
 import { place } from './world.mjs';
@@ -22,12 +22,12 @@ function blend(object, array, offset, stride, a) {
 /**
  * The motion of `world`, built from `scene`, whose arrays `array` reads:
  *   focus         the point the camera looks at, kept current by `pose`
- *   pose(time)    bodies, tendons and focus at a time in seconds
+ *   pose(time)    bodies, skins, tendons and focus at a time in seconds
  *   view(camera, time)  the clip's camera at a time in seconds
  */
 export function animate(scene, array, world) {
   const { frames, fps } = scene;
-  const { moving, segments } = world;
+  const { moving, segments, skins = [] } = world;
   const poses = array(scene.motion);
   const cameras = array(scene.camera);
   const foci = array(scene.focus);
@@ -68,6 +68,7 @@ export function animate(scene, array, world) {
       const [frame, a] = split(time);
       const count = moving.length;
       for (let k = 0; k < count; k++) blend(moving[k], poses, (frame * count + k) * 7, count * 7, a);
+      for (const skin of skins) skin.update();
       stretch(frame, a);
       const next = 3 * Math.min(frame + 1, frames - 1);
       focus.fromArray(foci, 3 * frame).lerp(along.fromArray(foci, next), a);

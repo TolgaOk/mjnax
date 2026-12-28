@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Protocol
 
 from mujoco import _structs as structs
 
-from mjnax.env import classic, gym, gymnasium, playground
+from mjnax.env import classic, dmc, gym, gymnasium, playground
 from mjnax.env.env import AutoReset, Env, Restart
 
 
@@ -25,7 +25,13 @@ class Recipe(Protocol):
 
 _REGISTRY: dict[str, Recipe] = {
     recipe.name: recipe
-    for recipe in (*classic.RECIPES, *gym.RECIPES, *gymnasium.RECIPES, *playground.RECIPES)
+    for recipe in (
+        *classic.RECIPES,
+        *dmc.RECIPES,
+        *gym.RECIPES,
+        *gymnasium.RECIPES,
+        *playground.RECIPES,
+    )
 }
 
 

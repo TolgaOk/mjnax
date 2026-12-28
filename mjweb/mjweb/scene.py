@@ -27,6 +27,7 @@ SHAPES = {
     int(enums.mjtGeom.mjGEOM_CYLINDER): "cylinder",
     int(enums.mjtGeom.mjGEOM_BOX): "box",
     int(enums.mjtGeom.mjGEOM_MESH): "mesh",
+    int(enums.mjtGeom.mjGEOM_HFIELD): "mesh",
 }
 DEFAULT_RGBA = np.array([0.5, 0.5, 0.5, 1.0], np.float32)
 
@@ -55,7 +56,7 @@ class Item:
     Attributes:
         name: Its name in the model, possibly empty.
         shape: ``plane``, ``sphere``, ``capsule``, ``ellipsoid``, ``cylinder``, ``box`` or
-            ``mesh``, sized as in MuJoCo.
+            ``mesh``, sized as in MuJoCo; height fields are meshes of their top surface.
         size: Its three size parameters.
         body: Index of its body in ``Scene.bodies``.
         pos: Position in the body's frame.
@@ -100,6 +101,66 @@ class Tendon:
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
+class Skin:
+    """A visible skin: a mesh whose vertices follow bones.
+
+    MuJoCo moves each vertex to the weighted sum, over its bones, of where each bone's motion
+    since its bind pose takes it, then pushes it ``inflate`` along its normal; a normal sums
+    the normals of the vertex's triangles, weighted by area.
+
+    Attributes:
+        name: Its name in the model, possibly empty.
+        rgba: The colour MuJoCo draws it with.
+        inflate: Distance each vertex moves along its normal.
+        position: Vertex positions in the bind pose, shape ``(V, 3)``.
+        index: Vertices of each triangle, shape ``(F, 3)``.
+        bones: Index of each bone's body in ``Scene.bodies``, shape ``(B,)``.
+        bind: Bind pose of each bone's body, position then orientation (w, x, y, z), shape
+            ``(B, 7)``.
+        count: Number of vertices each bone moves, shape ``(B,)``.
+        vertex: The vertices the bones move, bone after bone, shape ``(sum(count),)``.
+        weight: The weight of each of those, shape ``(sum(count),)``.
+        uv: Texture coordinates of the vertices, shape ``(V, 2)``, if the skin has any.
+        texture: Index of its texture in ``Scene.textures``, if it has texture coordinates
+            and its material a 2D texture.
+        repeat: Texture repeats per unit of texture coordinate.
+    """
+
+    name: str
+    rgba: tuple[float, ...]
+    inflate: float
+    position: np.ndarray
+    index: np.ndarray
+    bones: np.ndarray
+    bind: np.ndarray
+    count: np.ndarray
+    vertex: np.ndarray
+    weight: np.ndarray
+    uv: np.ndarray | None = None
+    texture: int | None = None
+    repeat: tuple[float, ...] = (1.0, 1.0)
+
+    def deform(self, pose: np.ndarray) -> np.ndarray:
+        """Vertex positions, shape ``(V, 3)``, with the bodies at ``pose``, shape ``(N, 7)``
+        in the order of ``Scene.bodies``, as MuJoCo computes them."""
+        out = np.zeros_like(self.position)
+        ends = np.concatenate([[0], np.cumsum(self.count)])
+        for b, body in enumerate(self.bones):
+            back, turn, mat = np.zeros(4), np.zeros(4), np.zeros(9)
+            functions.mju_negQuat(back, self.bind[b, 3:])
+            functions.mju_mulQuat(turn, pose[body, 3:], back)
+            functions.mju_quat2Mat(mat, turn)
+            mat = mat.reshape(3, 3)
+            shift = pose[body, :3] - mat @ self.bind[b, :3]
+            moved = self.vertex[ends[b] : ends[b + 1]]
+            weight = self.weight[ends[b] : ends[b + 1], None]
+            np.add.at(out, moved, weight * (self.position[moved] @ mat.T + shift))
+        if self.inflate:
+            out += self.inflate * _normals(out, self.index)
+        return out
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
 class Scene:
     """The visible parts of a bundle's scene, posed at evenly spaced frame times.
 
@@ -120,9 +181,10 @@ class Scene:
         sky: Colours of the sky at the top and at the horizon.
         haze: Colour of the haze in the distance.
         ground: Average colour of the lowest plane.
-        skipped: Names of visible geoms whose shapes can't be drawn, such as height fields.
+        skipped: Names of visible geoms whose shapes can't be drawn.
         tendons: Visible spatial tendons.
         paths: Ends of the tendons' segments, shape ``(F, S, 2, 3)``.
+        skins: Visible skins, whose bones are among the bodies.
     """
 
     name: str
@@ -143,6 +205,7 @@ class Scene:
     skipped: tuple[str, ...] = ()
     tendons: tuple[Tendon, ...] = ()
     paths: np.ndarray = dataclasses.field(default_factory=lambda: np.zeros((0, 0, 2, 3)))
+    skins: tuple[Skin, ...] = ()
 
     @classmethod
     def of(cls, bundle: Bundle, fps: float = 50.0) -> Scene:
@@ -151,7 +214,7 @@ class Scene:
         mj_model = spec.compile()
         found = _Found(mj_model)
         found.collect()
-        bodies = sorted({body for body, _, _ in found.places})
+        bodies = sorted({body for body, _, _ in found.places} | found.bones())
         frames = Frames.sample(mj_model, bundle, fps)
         mj_data = structs.MjData(mj_model)
         cam = mj_model.camera(bundle.camera).id
@@ -175,6 +238,17 @@ class Scene:
             segments.append([_segments(mj_data, t) for t in shown])
         tendons, paths = _paths(mj_model, shown, segments)
         haze = tuple(float(x) for x in mj_model.vis.rgba.haze[:3])
+        skins = tuple(
+            dataclasses.replace(skin, bones=np.array([bodies.index(b) for b in skin.bones]))
+            for skin in found.skins
+        )
+        reach = _reach(
+            found, [_moving(pose)[bodies.index(b)] for b, _, _ in found.places], where, focus
+        )
+        for skin in skins:
+            for frame in range(len(frames)):
+                distance = np.linalg.norm(skin.deform(pose[frame]) - focus[frame], axis=1)
+                reach = max(reach, float(distance.max()))
         return cls(
             name=bundle.path.name,
             label=bundle.label,
@@ -184,9 +258,7 @@ class Scene:
             camera=camera,
             fovy=float(mj_model.cam_fovy[cam]),
             focus=focus,
-            reach=_reach(
-                found, [_moving(pose)[bodies.index(b)] for b, _, _ in found.places], where, focus
-            ),
+            reach=reach,
             items=tuple(
                 dataclasses.replace(item, body=bodies.index(item.body)) for item in found.items
             ),
@@ -198,6 +270,7 @@ class Scene:
             skipped=tuple(found.skipped),
             tendons=tendons,
             paths=paths,
+            skins=skins,
         )
 
     @property
@@ -263,6 +336,24 @@ class Scene:
             "textures": textures,
             "tendons": [dataclasses.asdict(tendon) for tendon in self.tendons],
             "paths": blob.add(self.paths.astype(np.float32)),
+            "skins": [
+                {
+                    "name": skin.name,
+                    "rgba": list(skin.rgba),
+                    "inflate": skin.inflate,
+                    "position": blob.add(skin.position.astype(np.float32)),
+                    "index": blob.add(skin.index.astype(np.uint32)),
+                    "bones": skin.bones.tolist(),
+                    "bind": blob.add(skin.bind.astype(np.float32)),
+                    "count": blob.add(skin.count.astype(np.uint32)),
+                    "vertex": blob.add(skin.vertex.astype(np.uint32)),
+                    "weight": blob.add(skin.weight.astype(np.float32)),
+                    "uv": None if skin.uv is None else blob.add(skin.uv.astype(np.float32)),
+                    "texture": skin.texture,
+                    "repeat": list(skin.repeat),
+                }
+                for skin in self.skins
+            ],
         }
         return description, blob.data()
 
@@ -277,11 +368,12 @@ class _Found:
     meshes: list[Mesh] = dataclasses.field(default_factory=list)
     images: list[np.ndarray] = dataclasses.field(default_factory=list)
     skipped: list[str] = dataclasses.field(default_factory=list)
-    mesh_ids: dict[int, int] = dataclasses.field(default_factory=dict)
+    skins: list[Skin] = dataclasses.field(default_factory=list)
+    mesh_ids: dict[tuple[str, int], int] = dataclasses.field(default_factory=dict)
     texture_ids: dict[int, int] = dataclasses.field(default_factory=dict)
 
     def collect(self) -> None:
-        """Find the geoms and sites that MuJoCo draws by default."""
+        """Find the geoms, sites and skins that MuJoCo draws by default."""
         m, option = self.mj_model, structs.MjvOption()
         for g in range(m.ngeom):
             if option.geomgroup[m.geom_group[g]]:
@@ -309,6 +401,27 @@ class _Found:
                     m.site_matid[s],
                     m.site_rgba[s],
                 )
+        for k in range(m.nskin):
+            rgba = _colour(m, m.skin_matid[k], m.skin_rgba[k])
+            if option.skingroup[m.skin_group[k]] and rgba[3] > 0:
+                self.skins.append(self.skin(k, rgba))
+
+    def skin(self, skin: int, rgba: np.ndarray) -> Skin:
+        """A skin, with its material's 2D texture added to the found images if it has texture
+        coordinates."""
+        m, found = self.mj_model, _skin(self.mj_model, skin, rgba)
+        matid = m.skin_matid[skin]
+        if found.uv is None or matid < 0:
+            return found
+        texture = int(m.mat_texid[matid, int(enums.mjtTextureRole.mjTEXROLE_RGB)])
+        if texture < 0 or m.tex_type[texture] != enums.mjtTexture.mjTEXTURE_2D:
+            return found
+        repeat = _floats(m.mat_texrepeat[matid])
+        return dataclasses.replace(found, texture=self.texture(texture), repeat=repeat)
+
+    def bones(self) -> set[int]:
+        """The bodies whose motion moves the skins."""
+        return {int(body) for skin in self.skins for body in skin.bones}
 
     def add(self, kind, index, shape, size, body, pos, quat, matid, rgba) -> None:
         """Add a geom or site, unless it is see-through or can't be drawn."""
@@ -324,8 +437,12 @@ class _Found:
         if int(shape) not in SHAPES:
             self.skipped.append(name)
             return
+        hfield = int(shape) == int(enums.mjtGeom.mjGEOM_HFIELD)
         shape = SHAPES[int(shape)]
-        mesh = self.mesh(int(m.geom_dataid[index])) if shape == "mesh" else None
+        mesh = self.mesh(int(m.geom_dataid[index]), hfield) if shape == "mesh" else None
+        if hfield:  # texture coordinates in metres, as on planes
+            extent = m.hfield_size[m.geom_dataid[index], :2]
+            repeat = repeat / 2 if uniform else repeat / (2 * extent)
         if shape == "plane":
             repeat = repeat / 2 if uniform or not all(size[:2]) else repeat / (2 * size[:2])
         mapped = texture >= 0 and m.tex_type[texture] == enums.mjtTexture.mjTEXTURE_2D
@@ -346,12 +463,14 @@ class _Found:
             )
         )
 
-    def mesh(self, mesh: int) -> int:
-        """Index of a model's mesh among the found meshes, added if new."""
-        if mesh not in self.mesh_ids:
-            self.mesh_ids[mesh] = len(self.meshes)
-            self.meshes.append(_mesh(self.mj_model, mesh))
-        return self.mesh_ids[mesh]
+    def mesh(self, mesh: int, hfield: bool = False) -> int:
+        """Index of a model's mesh, or height field, among the found meshes, added if new."""
+        key = ("hfield" if hfield else "mesh", mesh)
+        if key not in self.mesh_ids:
+            self.mesh_ids[key] = len(self.meshes)
+            make = _grid if hfield else _mesh
+            self.meshes.append(make(self.mj_model, mesh))
+        return self.mesh_ids[key]
 
     def texture(self, texture: int) -> int:
         """Index of a model's texture among the found images, added if new."""
@@ -469,6 +588,68 @@ def _mesh(mj_model: structs.MjModel, mesh: int) -> Mesh:
         else None,
         index=index.reshape(-1, 3),
     )
+
+
+def _grid(mj_model: structs.MjModel, hfield: int) -> Mesh:
+    """The top surface of a height field: a vertex per elevation, rows along +y from
+    ``-size[1]`` and columns along +x from ``-size[0]``, two triangles per cell, and texture
+    coordinates in metres."""
+    m = mj_model
+    rows, cols = int(m.hfield_nrow[hfield]), int(m.hfield_ncol[hfield])
+    x_size, y_size, top = m.hfield_size[hfield, :3]
+    start = m.hfield_adr[hfield]
+    elevation = m.hfield_data[start : start + rows * cols].reshape(rows, cols)
+    y, x = np.meshgrid(
+        np.linspace(-y_size, y_size, rows), np.linspace(-x_size, x_size, cols), indexing="ij"
+    )
+    position = np.stack([x, y, top * elevation], axis=-1).reshape(-1, 3).astype(np.float64)
+    corner = (np.arange(rows - 1)[:, None] * cols + np.arange(cols - 1)[None]).ravel()
+    index = np.concatenate(
+        [
+            np.stack([corner, corner + 1, corner + cols + 1], axis=1),
+            np.stack([corner, corner + cols + 1, corner + cols], axis=1),
+        ]
+    )
+    return Mesh(
+        position=position, normal=_normals(position, index), uv=position[:, :2].copy(), index=index
+    )
+
+
+def _skin(mj_model: structs.MjModel, skin: int, rgba: np.ndarray) -> Skin:
+    """A skin with its bones' bodies as model body ids, without a texture."""
+    m = mj_model
+    uv = m.skin_texcoordadr[skin]
+    verts = slice(m.skin_vertadr[skin], m.skin_vertadr[skin] + m.skin_vertnum[skin])
+    faces = slice(m.skin_faceadr[skin], m.skin_faceadr[skin] + m.skin_facenum[skin])
+    bones = range(m.skin_boneadr[skin], m.skin_boneadr[skin] + m.skin_bonenum[skin])
+    moved = [
+        slice(m.skin_bonevertadr[b], m.skin_bonevertadr[b] + m.skin_bonevertnum[b]) for b in bones
+    ]
+    return Skin(
+        name=m.skin(skin).name,
+        rgba=_floats(rgba),
+        inflate=float(m.skin_inflate[skin]),
+        position=m.skin_vert[verts].astype(np.float64),
+        index=m.skin_face[faces].astype(np.int64),
+        bones=np.array([m.skin_bonebodyid[b] for b in bones]),
+        bind=np.array(
+            [[*m.skin_bonebindpos[b], *m.skin_bonebindquat[b]] for b in bones], np.float64
+        ),
+        count=np.array([m.skin_bonevertnum[b] for b in bones]),
+        vertex=np.concatenate([m.skin_bonevertid[k] for k in moved]).astype(np.int64),
+        weight=np.concatenate([m.skin_bonevertweight[k] for k in moved]).astype(np.float64),
+        uv=None if uv < 0 else m.skin_texcoord[uv : uv + m.skin_vertnum[skin]].astype(np.float64),
+    )
+
+
+def _normals(position: np.ndarray, index: np.ndarray) -> np.ndarray:
+    """Unit vertex normals: the sum of the normals of each vertex's triangles, weighted by area."""
+    corners = position[index]
+    face = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normal = np.zeros_like(position)
+    for k in range(3):
+        np.add.at(normal, index[:, k], face)
+    return normal / np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-12)
 
 
 def _image(mj_model: structs.MjModel, texture: int) -> np.ndarray:

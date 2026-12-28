@@ -1,10 +1,12 @@
 /**
  * The three.js objects of a scene: a group per body holding its geoms and sites, rods along
- * tendons, planes (infinite ones follow the camera), and a sky dome that fades into the haze.
+ * tendons, skins that follow their bones, planes (infinite ones follow the camera), and a sky
+ * dome that fades into the haze.
  * Lengths are in metres and z is up, as in MuJoCo.
  */
 import * as THREE from 'three';
 import { dequantize } from './page.mjs';
+import { deform, inflate, normals } from './skin.mjs';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
@@ -89,6 +91,7 @@ function dome(sky, haze) {
  *   root     the three.js scene
  *   moving   groups of the bodies that move, in the order of the scene's motion
  *   segments rods along tendons, in the order of the scene's paths, with their width in userData
+ *   skins    meshes of the skins, each with update() to follow its bones' bodies
  *   maps     every texture in use
  *   style(look)  roughness and metalness of surfaces, the ground, and the haze
  *   follow(eye)  keep infinite planes and the sky around a point
@@ -173,6 +176,40 @@ export async function build(scene, array) {
     }),
   );
 
+  const skins = (scene.skins ?? []).map(skin => {
+    const rest = array(skin.position);
+    const index = array(skin.index);
+    const geometry = new THREE.BufferGeometry();
+    const position = new THREE.BufferAttribute(new Float32Array(rest.length), 3).setUsage(THREE.DynamicDrawUsage);
+    const normal = new THREE.BufferAttribute(new Float32Array(rest.length), 3).setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', position);
+    geometry.setAttribute('normal', normal);
+    geometry.setIndex(new THREE.BufferAttribute(index, 1));
+    if (skin.uv) geometry.setAttribute('uv', new THREE.BufferAttribute(array(skin.uv), 2));
+    const mesh = new THREE.Mesh(
+      geometry,
+      surface({ rgba: skin.rgba, texture: skin.texture ?? null, repeat: skin.repeat ?? [1, 1] }),
+    );
+    Object.assign(mesh, { name: skin.name, castShadow: skin.rgba[3] === 1, receiveShadow: true, frustumCulled: false });
+    root.add(mesh);
+    const bones = skin.bones.map(b => bodies[b]);
+    const poses = new Float64Array(7 * bones.length);
+    const [bind, count, vertex, weight] = [skin.bind, skin.count, skin.vertex, skin.weight].map(array);
+    return {
+      mesh,
+      update() {
+        bones.forEach(({ position: p, quaternion: q }, b) => {
+          poses.set([p.x, p.y, p.z, q.w, q.x, q.y, q.z], 7 * b);
+        });
+        deform(position.array, rest, poses, bind, count, vertex, weight);
+        normals(normal.array, position.array, index);
+        if (skin.inflate) inflate(position.array, normal.array, skin.inflate);
+        position.needsUpdate = true;
+        normal.needsUpdate = true;
+      },
+    };
+  });
+
   const sky = dome(scene.sky, scene.haze);
   root.add(sky);
 
@@ -180,6 +217,7 @@ export async function build(scene, array) {
     root,
     moving: bodies.filter((_, b) => !scene.bodies[b].pose),
     segments,
+    skins,
     maps,
     style(look) {
       for (const material of surfaces.values()) {

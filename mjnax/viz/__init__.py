@@ -11,7 +11,8 @@ returns a new model with them, leaving the given one as it is:
 ...     mj_model = component.apply(mj_model)
 
 1. ``Theme`` reads ``mjnax/assets/theme.xml``, one material per role, the sky, the
-   ground, and a ``KeyLight``, and restyles a model by the ``roles`` of its geoms.
+   ground, and a ``KeyLight``, and restyles a model by the ``roles`` of its geoms and the
+   ``skin_roles`` of its skins.
 2. ``Horizon`` draws the ground planes, those of the theme's ground material, to the
    horizon; ``Floor`` adds a floor, ``KeyLight`` a light, and ``Lanes`` dashed lane
    markers along a locomotion path.
@@ -27,7 +28,7 @@ state of the original poses the model, for rendering and viewing.
 """
 
 from mjnax.viz.camera import Orbit
-from mjnax.viz.roles import Role, roles
+from mjnax.viz.roles import Role, roles, skin_roles
 from mjnax.viz.scenery import Component, Floor, Horizon, KeyLight, Lanes
 from mjnax.viz.theme import Theme
 
@@ -41,4 +42,5 @@ __all__ = [
     "Role",
     "Theme",
     "roles",
+    "skin_roles",
 ]

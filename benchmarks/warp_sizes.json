@@ -1,0 +1,198 @@
+{
+"dmc/AcrobotSwingup": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/AcrobotSwingupSparse": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/BallInCupCatch": {
+"ncon": 3,
+"njmax": 256
+},
+"dmc/CartpoleBalance": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/CartpoleBalanceSparse": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/CartpoleSwingup": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/CartpoleSwingupSparse": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/CartpoleThreePoles": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/CartpoleTwoPoles": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/CheetahRun": {
+"ncon": 2,
+"njmax": 256
+},
+"dmc/DogFetch": {
+"ncon": 30,
+"njmax": 630
+},
+"dmc/DogRun": {
+"ncon": 45,
+"njmax": 630
+},
+"dmc/DogStand": {
+"ncon": 45,
+"njmax": 630
+},
+"dmc/DogTrot": {
+"ncon": 45,
+"njmax": 630
+},
+"dmc/DogWalk": {
+"ncon": 45,
+"njmax": 630
+},
+"dmc/FingerSpin": {
+"ncon": 2,
+"njmax": 256
+},
+"dmc/FingerTurnEasy": {
+"ncon": 1,
+"njmax": 256
+},
+"dmc/FingerTurnHard": {
+"ncon": 1,
+"njmax": 256
+},
+"dmc/FishSwim": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/FishUpright": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/HopperHop": {
+"ncon": 6,
+"njmax": 256
+},
+"dmc/HopperStand": {
+"ncon": 6,
+"njmax": 256
+},
+"dmc/HumanoidCMURun": {
+"ncon": 20,
+"njmax": 1024
+},
+"dmc/HumanoidCMUStand": {
+"ncon": 20,
+"njmax": 1024
+},
+"dmc/HumanoidCMUWalk": {
+"ncon": 20,
+"njmax": 1024
+},
+"dmc/HumanoidRun": {
+"ncon": 11,
+"njmax": 256
+},
+"dmc/HumanoidRunPureState": {
+"ncon": 11,
+"njmax": 256
+},
+"dmc/HumanoidStand": {
+"ncon": 11,
+"njmax": 256
+},
+"dmc/HumanoidWalk": {
+"ncon": 11,
+"njmax": 256
+},
+"dmc/Lqr21": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/Lqr62": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/ManipulatorBringBall": {
+"ncon": 6,
+"njmax": 256
+},
+"dmc/ManipulatorBringPeg": {
+"ncon": 7,
+"njmax": 256
+},
+"dmc/ManipulatorInsertBall": {
+"ncon": 6,
+"njmax": 256
+},
+"dmc/ManipulatorInsertPeg": {
+"ncon": 7,
+"njmax": 256
+},
+"dmc/PendulumSwingup": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/PointMassEasy": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/QuadrupedFetch": {
+"ncon": 6,
+"njmax": 256
+},
+"dmc/QuadrupedRun": {
+"ncon": 16,
+"njmax": 256
+},
+"dmc/QuadrupedWalk": {
+"ncon": 16,
+"njmax": 256
+},
+"dmc/ReacherEasy": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/ReacherHard": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/StackerStack2": {
+"ncon": 13,
+"njmax": 256
+},
+"dmc/StackerStack4": {
+"ncon": 26,
+"njmax": 256
+},
+"dmc/Swimmer15": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/Swimmer6": {
+"ncon": 0,
+"njmax": 256
+},
+"dmc/WalkerRun": {
+"ncon": 6,
+"njmax": 256
+},
+"dmc/WalkerStand": {
+"ncon": 6,
+"njmax": 256
+},
+"dmc/WalkerWalk": {
+"ncon": 6,
+"njmax": 256
+}
+}

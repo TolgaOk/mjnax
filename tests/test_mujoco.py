@@ -119,6 +119,10 @@ FUSED = {
     "playground/ReacherEasy": True,
     "playground/FishSwim": True,
     "playground/CheetahRun": False,
+    "dmc/FishSwim": True,
+    "dmc/ReacherEasy": True,
+    "dmc/Swimmer6": True,
+    "dmc/StackerStack2": False,
 }
 
 
