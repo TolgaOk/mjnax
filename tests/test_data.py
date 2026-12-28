@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import io
 import subprocess
 import sys
+import urllib.error
+from email.message import Message
 from typing import cast
 
 import jax
@@ -13,7 +16,7 @@ import numpy as np
 import pytest
 
 import mjnax.data
-from mjnax.data import Dataset, Transitions, fetch
+from mjnax.data import Dataset, Transitions, dataset, fetch
 from mjnax.env import gymnasium
 
 
@@ -105,6 +108,46 @@ def test_fetch_leaves_no_files_when_the_download_fails(tmp_path):
     with pytest.raises(OSError):
         fetch((tmp_path / "missing.bin").as_uri(), cache / "file.bin", "0" * 64)
     assert list(cache.iterdir()) == []
+
+
+class _Server:
+    """``urlopen`` of a server that answers ``codes`` in turn, then ``body``."""
+
+    def __init__(self, codes: list[int], body: bytes = b"mjnax") -> None:
+        self.codes, self.body, self.calls = list(codes), body, 0
+
+    def __call__(self, url: str) -> io.BytesIO:
+        self.calls += 1
+        if self.codes:
+            raise urllib.error.HTTPError(url, self.codes.pop(0), "busy", Message(), None)
+        return io.BytesIO(self.body)
+
+
+def test_fetch_retries_a_busy_server(tmp_path, monkeypatch):
+    server = _Server([503, 429])
+    monkeypatch.setattr(dataset.urllib.request, "urlopen", server)
+    monkeypatch.setattr(dataset.time, "sleep", lambda seconds: None)
+    path = fetch(
+        "https://host/file.bin", tmp_path / "file.bin", hashlib.sha256(b"mjnax").hexdigest()
+    )
+    assert path.read_bytes() == b"mjnax" and server.calls == 3
+
+
+def test_fetch_fails_loudly_when_retries_run_out(tmp_path, monkeypatch):
+    server = _Server([503] * 10)
+    monkeypatch.setattr(dataset.urllib.request, "urlopen", server)
+    monkeypatch.setattr(dataset.time, "sleep", lambda seconds: None)
+    with pytest.raises(urllib.error.HTTPError, match="busy"):
+        fetch("https://host/file.bin", tmp_path / "cache" / "file.bin", "0" * 64)
+    assert server.calls == dataset.ATTEMPTS and list((tmp_path / "cache").iterdir()) == []
+
+
+def test_fetch_does_not_retry_a_missing_file(tmp_path, monkeypatch):
+    server = _Server([404])
+    monkeypatch.setattr(dataset.urllib.request, "urlopen", server)
+    with pytest.raises(urllib.error.HTTPError):
+        fetch("https://host/file.bin", tmp_path / "file.bin", "0" * 64)
+    assert server.calls == 1
 
 
 def test_fetch_rejects_a_corrupted_cached_file(tmp_path):
