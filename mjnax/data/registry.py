@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from mjnax.data import d4rl, minari
-from mjnax.data.dataset import Dataset, cache_dir
+from mjnax.data.dataset import Dataset
+from mjnax.download import cache_dir
 
 
 class Recipe(Protocol):

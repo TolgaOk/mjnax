@@ -16,7 +16,8 @@ import numpy as np
 import pytest
 
 import mjnax.data
-from mjnax.data import Dataset, Transitions, dataset, fetch
+from mjnax import download
+from mjnax.data import Dataset, Transitions, fetch
 from mjnax.env import gymnasium
 
 
@@ -125,8 +126,8 @@ class _Server:
 
 def test_fetch_retries_a_busy_server(tmp_path, monkeypatch):
     server = _Server([503, 429])
-    monkeypatch.setattr(dataset.urllib.request, "urlopen", server)
-    monkeypatch.setattr(dataset.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(download.urllib.request, "urlopen", server)
+    monkeypatch.setattr(download.time, "sleep", lambda seconds: None)
     path = fetch(
         "https://host/file.bin", tmp_path / "file.bin", hashlib.sha256(b"mjnax").hexdigest()
     )
@@ -135,16 +136,16 @@ def test_fetch_retries_a_busy_server(tmp_path, monkeypatch):
 
 def test_fetch_fails_loudly_when_retries_run_out(tmp_path, monkeypatch):
     server = _Server([503] * 10)
-    monkeypatch.setattr(dataset.urllib.request, "urlopen", server)
-    monkeypatch.setattr(dataset.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(download.urllib.request, "urlopen", server)
+    monkeypatch.setattr(download.time, "sleep", lambda seconds: None)
     with pytest.raises(urllib.error.HTTPError, match="busy"):
         fetch("https://host/file.bin", tmp_path / "cache" / "file.bin", "0" * 64)
-    assert server.calls == dataset.ATTEMPTS and list((tmp_path / "cache").iterdir()) == []
+    assert server.calls == download.ATTEMPTS and list((tmp_path / "cache").iterdir()) == []
 
 
 def test_fetch_does_not_retry_a_missing_file(tmp_path, monkeypatch):
     server = _Server([404])
-    monkeypatch.setattr(dataset.urllib.request, "urlopen", server)
+    monkeypatch.setattr(download.urllib.request, "urlopen", server)
     with pytest.raises(urllib.error.HTTPError):
         fetch("https://host/file.bin", tmp_path / "file.bin", "0" * 64)
     assert server.calls == 1
