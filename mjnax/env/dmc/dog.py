@@ -64,8 +64,10 @@ def files() -> dict[str, bytes]:
     digests = dict(zip(manifest[1::2], manifest[::2], strict=True))
     root = cache_dir() / "dmc" / f"dm_control-{_RELEASE}" / "dog_assets"
     if not all((root / name).exists() for name in digests):
-        wheel = fetch(_WHEEL, root.parent / _WHEEL.rsplit("/", 1)[1], _WHEEL_SHA256)
-        unpack(wheel, digests, root)
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root.parent) as directory:
+            wheel = fetch(_WHEEL, Path(directory) / _WHEEL.rsplit("/", 1)[1], _WHEEL_SHA256)
+            unpack(wheel, digests, root)
     return {name: _checked(root / name, digest) for name, digest in digests.items()}
 
 
