@@ -133,32 +133,61 @@ def _joint_reset(key: jax.Array, mj_model: structs.MjModel) -> jax.Array:
     )
 
 
-def _acrobot_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Both joint angles drawn uniformly from ``[-pi, pi]``."""
-    _, key1 = jrd.split(key, 2)
-    qpos = jrd.uniform(key1, (phys.mj_model.nq,), minval=-jnp.pi, maxval=jnp.pi)
-    return _init(phys, qpos)
+class _Acrobot:
+    """Bring the tip to the target above, with a smooth or a ``sparse`` reward."""
 
+    sparse: ClassVar[bool]
+    backend: Backend[Data]
+    ctrl_dt: float
+    sim_dt: float
+    episode_length: int
 
-def _acrobot_obs(task: Any, data: Data) -> jax.Array:
-    """Horizontal and vertical components of both arms' z-axes, and velocities."""
-    arms = [task.mj_model.body("upper_arm").id, task.mj_model.body("lower_arm").id]
-    return jnp.concatenate(
-        [jnp.concatenate([data.xmat[arms, 0, 2], data.xmat[arms, 2, 2]]), data.qvel]
-    )
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """Playground's model at ``sim_dt``."""
+        return _compile(_text("acrobot.xml"), self.sim_dt)
 
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _frame_skip(self)
 
-def _acrobot_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Tolerance of the tip's distance to the target."""
-    mj_model = task.mj_model
-    target, tip = mj_model.site("target").id, mj_model.site("tip").id
-    distance = jnp.linalg.norm(data.site_xpos[target] - data.site_xpos[tip])
-    margin = 0.0 if task.sparse else 1.0
-    return tolerance(distance, bounds=(0.0, mj_model.site_size[target, 0]), margin=margin)
+    def build(self) -> PlaygroundEnv:
+        """Compose the task with its backend."""
+        return _build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Both joint angles drawn uniformly from ``[-pi, pi]``."""
+        _, key1 = jrd.split(key, 2)
+        qpos = jrd.uniform(key1, (phys.mj_model.nq,), minval=-jnp.pi, maxval=jnp.pi)
+        return _init(phys, qpos)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Horizontal and vertical components of both arms' z-axes, and velocities."""
+        arms = [self.mj_model.body("upper_arm").id, self.mj_model.body("lower_arm").id]
+        return jnp.concatenate(
+            [jnp.concatenate([data.xmat[arms, 0, 2], data.xmat[arms, 2, 2]]), data.qvel]
+        )
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Tolerance of the tip's distance to the target."""
+        mj_model = self.mj_model
+        target, tip = mj_model.site("target").id, mj_model.site("tip").id
+        distance = jnp.linalg.norm(next_data.site_xpos[target] - next_data.site_xpos[tip])
+        margin = 0.0 if self.sparse else 1.0
+        return tolerance(distance, bounds=(0.0, mj_model.site_size[target, 0]), margin=margin)
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate on a NaN in the state."""
+        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
-class AcrobotSwingup:
+class AcrobotSwingup(_Acrobot):
     """Swing the acrobot's tip up to the target with a smooth reward; ``playground/AcrobotSwingup``.
 
     Attributes:
@@ -175,43 +204,9 @@ class AcrobotSwingup:
     sim_dt: float = 0.01
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("acrobot.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _acrobot_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _acrobot_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _acrobot_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class AcrobotSwingupSparse:
+class AcrobotSwingupSparse(_Acrobot):
     """Swing the acrobot's tip up to the target with a sparse reward; ``playground/AcrobotSwingupSparse``.
 
     Attributes:
@@ -227,40 +222,6 @@ class AcrobotSwingupSparse:
     ctrl_dt: float = 0.01
     sim_dt: float = 0.01
     episode_length: int = _EPISODE_LENGTH
-
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("acrobot.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _acrobot_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _acrobot_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _acrobot_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -322,53 +283,84 @@ class BallInCup:
         return jnp.prod(inside, axis=-1)
 
 
-def _cartpole_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Pole near down for swing-up or near up for balance, with small velocities."""
-    mj_model = phys.mj_model
-    nq = mj_model.nq
-    slider = mj_model.jnt_qposadr[mj_model.joint("slider").id]
-    qpos = jnp.zeros(nq)
-    if task.swing_up:
-        _, key1, key2, key3 = jrd.split(key, 4)
-        hinge = mj_model.jnt_qposadr[mj_model.joint("hinge_1").id]
-        qpos = qpos.at[slider].set(0.01 * jrd.normal(key1))
-        qpos = qpos.at[hinge].set(jnp.pi + 0.01 * jrd.normal(key2))
-        qpos = qpos.at[2:].set(0.1 * jrd.uniform(key3, (nq - 2,)))
-    else:
-        key1, key2 = jrd.split(key, 2)
-        qpos = qpos.at[slider].set(jrd.uniform(key1, (), minval=-0.1, maxval=0.1))
-        qpos = qpos.at[1:].set(jrd.uniform(key2, (nq - 1,), minval=-0.034, maxval=0.034))
-    _, key1 = jrd.split(key, 2)
-    qvel = 0.01 * jrd.normal(key1, (mj_model.nv,))
-    return phys.init(qpos, qvel)
+class _Cartpole:
+    """Balance a pole on a cart, or first ``swing_up``, with a smooth or a ``sparse``
+    reward."""
 
+    swing_up: ClassVar[bool]
+    sparse: ClassVar[bool]
+    backend: Backend[Data]
+    ctrl_dt: float
+    sim_dt: float
+    episode_length: int
 
-def _cartpole_obs(task: Any, data: Data) -> jax.Array:
-    """Cart position, pole angle cosines and sines, and velocities."""
-    slider = task.mj_model.jnt_qposadr[task.mj_model.joint("slider").id]
-    return jnp.concatenate(
-        [data.qpos[slider].reshape(1), data.xmat[2:, 2, 2], data.xmat[2:, 0, 2], data.qvel]
-    )
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """Playground's model at ``sim_dt``."""
+        return _compile(_text("cartpole.xml"), self.sim_dt)
 
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _frame_skip(self)
 
-def _cartpole_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Upright, centered, small control and velocity; or both in bounds when sparse."""
-    cart_position = data.qpos[task.mj_model.jnt_qposadr[task.mj_model.joint("slider").id]]
-    pole_angle_cos = data.xmat[2, 2, 2]
-    if task.sparse:
-        cart_in_bounds = tolerance(cart_position, (-0.25, 0.25))
-        angle_in_bounds = tolerance(pole_angle_cos, (0.995, 1)).prod()
-        return cart_in_bounds * angle_in_bounds
-    upright = (pole_angle_cos + 1) / 2
-    centered = (1 + tolerance(cart_position, margin=2)) / 2
-    small_control = tolerance(act[0], margin=1, value_at_margin=0, sigmoid="quadratic")
-    small_control = (4 + small_control) / 5
-    small_velocity = (1 + tolerance(data.qvel[1:], margin=5).min()) / 2
-    return upright * centered * small_control * small_velocity
+    def build(self) -> PlaygroundEnv:
+        """Compose the task with its backend."""
+        return _build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Pole near down for swing-up or near up for balance, with small velocities."""
+        mj_model = phys.mj_model
+        nq = mj_model.nq
+        slider = mj_model.jnt_qposadr[mj_model.joint("slider").id]
+        qpos = jnp.zeros(nq)
+        if self.swing_up:
+            _, key1, key2, key3 = jrd.split(key, 4)
+            hinge = mj_model.jnt_qposadr[mj_model.joint("hinge_1").id]
+            qpos = qpos.at[slider].set(0.01 * jrd.normal(key1))
+            qpos = qpos.at[hinge].set(jnp.pi + 0.01 * jrd.normal(key2))
+            qpos = qpos.at[2:].set(0.1 * jrd.uniform(key3, (nq - 2,)))
+        else:
+            key1, key2 = jrd.split(key, 2)
+            qpos = qpos.at[slider].set(jrd.uniform(key1, (), minval=-0.1, maxval=0.1))
+            qpos = qpos.at[1:].set(jrd.uniform(key2, (nq - 1,), minval=-0.034, maxval=0.034))
+        _, key1 = jrd.split(key, 2)
+        qvel = 0.01 * jrd.normal(key1, (mj_model.nv,))
+        return phys.init(qpos, qvel)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Cart position, pole angle cosines and sines, and velocities."""
+        slider = self.mj_model.jnt_qposadr[self.mj_model.joint("slider").id]
+        return jnp.concatenate(
+            [data.qpos[slider].reshape(1), data.xmat[2:, 2, 2], data.xmat[2:, 0, 2], data.qvel]
+        )
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Upright, centered, small control and velocity; or both in bounds when sparse."""
+        cart_position = next_data.qpos[self.mj_model.jnt_qposadr[self.mj_model.joint("slider").id]]
+        pole_angle_cos = next_data.xmat[2, 2, 2]
+        if self.sparse:
+            cart_in_bounds = tolerance(cart_position, (-0.25, 0.25))
+            angle_in_bounds = tolerance(pole_angle_cos, (0.995, 1)).prod()
+            return cart_in_bounds * angle_in_bounds
+        upright = (pole_angle_cos + 1) / 2
+        centered = (1 + tolerance(cart_position, margin=2)) / 2
+        small_control = tolerance(act[0], margin=1, value_at_margin=0, sigmoid="quadratic")
+        small_control = (4 + small_control) / 5
+        small_velocity = (1 + tolerance(next_data.qvel[1:], margin=5).min()) / 2
+        return upright * centered * small_control * small_velocity
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate on a NaN in the state."""
+        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
-class CartpoleBalance:
+class CartpoleBalance(_Cartpole):
     """Balance an upright pole on a cart with a smooth reward; ``playground/CartpoleBalance``.
 
     Attributes:
@@ -386,43 +378,9 @@ class CartpoleBalance:
     sim_dt: float = 0.01
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("cartpole.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _cartpole_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _cartpole_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _cartpole_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class CartpoleBalanceSparse:
+class CartpoleBalanceSparse(_Cartpole):
     """Balance an upright pole on a cart with a sparse reward; ``playground/CartpoleBalanceSparse``.
 
     Attributes:
@@ -440,43 +398,9 @@ class CartpoleBalanceSparse:
     sim_dt: float = 0.01
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("cartpole.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _cartpole_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _cartpole_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _cartpole_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class CartpoleSwingup:
+class CartpoleSwingup(_Cartpole):
     """Swing a hanging pole up on a cart with a smooth reward; ``playground/CartpoleSwingup``.
 
     Attributes:
@@ -494,43 +418,9 @@ class CartpoleSwingup:
     sim_dt: float = 0.01
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("cartpole.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _cartpole_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _cartpole_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _cartpole_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class CartpoleSwingupSparse:
+class CartpoleSwingupSparse(_Cartpole):
     """Swing a hanging pole up on a cart with a sparse reward; ``playground/CartpoleSwingupSparse``.
 
     Attributes:
@@ -547,40 +437,6 @@ class CartpoleSwingupSparse:
     ctrl_dt: float = 0.01
     sim_dt: float = 0.01
     episode_length: int = _EPISODE_LENGTH
-
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("cartpole.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _cartpole_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _cartpole_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _cartpole_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -650,44 +506,6 @@ class CheetahRun:
         )
 
 
-def _finger_model(task: Any) -> structs.MjModel:
-    """Spin hides the target and tip and damps the hinge; Turn sizes the target."""
-    spec = specs.MjSpec.from_string(_text("finger.xml"), _common())
-    target = next(site for site in spec.sites if site.name == "target")
-    if task.target_radius is None:
-        target.rgba[3] = 0
-        next(site for site in spec.sites if site.name == "tip").rgba[3] = 0
-        next(joint for joint in spec.joints if joint.name == "hinge").damping[0] = 0.03
-    else:
-        target.size[0] = task.target_radius
-    return _compile_spec(spec, task.sim_dt)
-
-
-def _finger_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Random finger and hinge angles; Turn also places the target on the hinge circle.
-
-    Both finger joints and the hinge are drawn from the same key, as in Playground.
-    """
-    mj_model = phys.mj_model
-    turn = task.target_radius is not None
-    _, key1, *key2 = jrd.split(key, 3 if turn else 2)
-    lowers, uppers = mj_model.jnt_range[:2, 0], mj_model.jnt_range[:2, 1]
-    qpos = jnp.zeros(mj_model.nq)
-    qpos = qpos.at[:2].set(jrd.uniform(key1, (2,), minval=lowers, maxval=uppers))
-    qpos = qpos.at[2].set(jrd.uniform(key1, minval=-jnp.pi, maxval=jnp.pi))
-    data = _init(phys, qpos)
-    if not turn:
-        return data
-    target_angle = jrd.uniform(key2[0], minval=-jnp.pi, maxval=jnp.pi)
-    hinge = mj_model.joint("hinge").id
-    radius = mj_model.geom("cap1").size.sum()
-    target_x = data.xanchor[hinge, 0] + radius * jnp.sin(target_angle)
-    target_z = data.xanchor[hinge, 2] + radius * jnp.cos(target_angle)
-    mocap = mj_model.body("target").mocapid[0]
-    mocap_pos = data.mocap_pos.at[mocap, 0].set(target_x)
-    return phys.replace(data, mocap_pos=mocap_pos.at[mocap, 2].set(target_z))
-
-
 def _finger_xz(mj_model: structs.MjModel, data: Data, name: str) -> jax.Array:
     """Horizontal and vertical position of a sensor relative to the spinner."""
     xz = jnp.array([0, 2])
@@ -700,42 +518,106 @@ def _finger_target_distance(mj_model: structs.MjModel, data: Data) -> jax.Array:
     return jnp.linalg.norm(to_target) - mj_model.site("target").size[0]
 
 
-def _finger_obs(task: Any, data: Data) -> jax.Array:
-    """Bounded positions, velocities, log touch; Turn adds the target and its distance."""
-    mj_model = task.mj_model
-    position = jnp.concatenate(
-        [
-            _sensor(mj_model, data, "proximal"),
-            _sensor(mj_model, data, "distal"),
-            _finger_xz(mj_model, data, "tip"),
-        ]
-    )
-    touch = jnp.log1p(
-        jnp.hstack([_sensor(mj_model, data, "touchtop"), _sensor(mj_model, data, "touchbottom")])
-    )
-    if task.target_radius is None:
-        return jnp.concatenate([position, data.qvel, touch])
-    return jnp.concatenate(
-        [
-            position,
-            data.qvel,
-            touch,
-            _finger_xz(mj_model, data, "target"),
-            _finger_target_distance(mj_model, data).reshape(1),
-        ]
-    )
+class _Finger:
+    """Spin the hinged body, or turn its tip into a target of ``target_radius``."""
 
+    target_radius: ClassVar[float | None]
+    backend: Backend[Data]
+    ctrl_dt: float
+    sim_dt: float
+    episode_length: int
 
-def _finger_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Spin: hinge velocity at most -15; Turn: tip inside the target."""
-    mj_model = task.mj_model
-    if task.target_radius is None:
-        return (_sensor(mj_model, data, "hinge_velocity")[0] <= -15.0).astype(float)
-    return (_finger_target_distance(mj_model, data) <= 0.0).astype(float)
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """Spin hides the target and tip and damps the hinge; Turn sizes the target."""
+        spec = specs.MjSpec.from_string(_text("finger.xml"), _common())
+        target = next(site for site in spec.sites if site.name == "target")
+        if self.target_radius is None:
+            target.rgba[3] = 0
+            next(site for site in spec.sites if site.name == "tip").rgba[3] = 0
+            next(joint for joint in spec.joints if joint.name == "hinge").damping[0] = 0.03
+        else:
+            target.size[0] = self.target_radius
+        return _compile_spec(spec, self.sim_dt)
+
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _frame_skip(self)
+
+    def build(self) -> PlaygroundEnv:
+        """Compose the task with its backend."""
+        return _build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Random finger and hinge angles; Turn also places the target on the hinge circle.
+
+        Both finger joints and the hinge are drawn from the same key, as in Playground.
+        """
+        mj_model = phys.mj_model
+        turn = self.target_radius is not None
+        _, key1, *key2 = jrd.split(key, 3 if turn else 2)
+        lowers, uppers = mj_model.jnt_range[:2, 0], mj_model.jnt_range[:2, 1]
+        qpos = jnp.zeros(mj_model.nq)
+        qpos = qpos.at[:2].set(jrd.uniform(key1, (2,), minval=lowers, maxval=uppers))
+        qpos = qpos.at[2].set(jrd.uniform(key1, minval=-jnp.pi, maxval=jnp.pi))
+        data = _init(phys, qpos)
+        if not turn:
+            return data
+        target_angle = jrd.uniform(key2[0], minval=-jnp.pi, maxval=jnp.pi)
+        hinge = mj_model.joint("hinge").id
+        radius = mj_model.geom("cap1").size.sum()
+        target_x = data.xanchor[hinge, 0] + radius * jnp.sin(target_angle)
+        target_z = data.xanchor[hinge, 2] + radius * jnp.cos(target_angle)
+        mocap = mj_model.body("target").mocapid[0]
+        mocap_pos = data.mocap_pos.at[mocap, 0].set(target_x)
+        return phys.replace(data, mocap_pos=mocap_pos.at[mocap, 2].set(target_z))
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Bounded positions, velocities, log touch; Turn adds the target and its distance."""
+        mj_model = self.mj_model
+        position = jnp.concatenate(
+            [
+                _sensor(mj_model, data, "proximal"),
+                _sensor(mj_model, data, "distal"),
+                _finger_xz(mj_model, data, "tip"),
+            ]
+        )
+        touch = jnp.log1p(
+            jnp.hstack(
+                [_sensor(mj_model, data, "touchtop"), _sensor(mj_model, data, "touchbottom")]
+            )
+        )
+        if self.target_radius is None:
+            return jnp.concatenate([position, data.qvel, touch])
+        return jnp.concatenate(
+            [
+                position,
+                data.qvel,
+                touch,
+                _finger_xz(mj_model, data, "target"),
+                _finger_target_distance(mj_model, data).reshape(1),
+            ]
+        )
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Spin: hinge velocity at most -15; Turn: tip inside the target."""
+        mj_model = self.mj_model
+        if self.target_radius is None:
+            return (_sensor(mj_model, next_data, "hinge_velocity")[0] <= -15.0).astype(float)
+        return (_finger_target_distance(mj_model, next_data) <= 0.0).astype(float)
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate on a NaN in the state."""
+        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
-class FingerSpin:
+class FingerSpin(_Finger):
     """Spin a hinged body with a two-link finger; ``playground/FingerSpin``.
 
     Attributes:
@@ -752,43 +634,9 @@ class FingerSpin:
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _finger_model(self)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _finger_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _finger_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _finger_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class FingerTurnEasy:
+class FingerTurnEasy(_Finger):
     """Turn a hinged body's tip into a large target; ``playground/FingerTurnEasy``.
 
     Attributes:
@@ -805,43 +653,9 @@ class FingerTurnEasy:
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _finger_model(self)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _finger_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _finger_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _finger_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class FingerTurnHard:
+class FingerTurnHard(_Finger):
     """Turn a hinged body's tip into a small target; ``playground/FingerTurnHard``.
 
     Attributes:
@@ -857,40 +671,6 @@ class FingerTurnHard:
     ctrl_dt: float = 0.02
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
-
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _finger_model(self)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _finger_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _finger_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _finger_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -992,40 +772,69 @@ class FishSwim:
         return (data.geom_xpos[target] - data.geom_xpos[mouth]) @ data.geom_xmat[mouth]
 
 
-def _hopper_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Random root angle and joint angles within their limits."""
-    return _init(phys, _joint_reset(key, phys.mj_model))
+class _Hopper:
+    """Stand tall, and hop forward if ``hopping``."""
 
+    hopping: ClassVar[bool]
+    backend: Backend[Data]
+    ctrl_dt: float
+    sim_dt: float
+    episode_length: int
 
-def _hopper_obs(task: Any, data: Data) -> jax.Array:
-    """Positions without the horizontal one, velocities, and log touch of toe and heel."""
-    mj_model = task.mj_model
-    touch = jnp.hstack(
-        [_sensor(mj_model, data, "touch_toe"), _sensor(mj_model, data, "touch_heel")]
-    )
-    return jnp.concatenate([data.qpos[1:], data.qvel, jnp.log1p(touch)])
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """Playground's model at ``sim_dt``."""
+        return _compile(_text("hopper.xml"), self.sim_dt)
 
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _frame_skip(self)
 
-def _hopper_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Standing tall times hopping forward, or times small control when standing."""
-    mj_model = task.mj_model
-    torso, foot = mj_model.body("torso").id, mj_model.body("foot").id
-    height = data.xipos[torso, -1] - data.xipos[foot, -1]
-    standing = tolerance(height, (0.6, 2))
-    if not task.hopping:
-        return standing * ((_small_control(act) + 4) / 5)
-    hopping = tolerance(
-        _sensor(mj_model, data, "torso_subtreelinvel")[0],
-        bounds=(2.0, float("inf")),
-        margin=2.0 / 2,
-        value_at_margin=0.5,
-        sigmoid="linear",
-    )
-    return standing * hopping
+    def build(self) -> PlaygroundEnv:
+        """Compose the task with its backend."""
+        return _build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Random root angle and joint angles within their limits."""
+        return _init(phys, _joint_reset(key, phys.mj_model))
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Positions without the horizontal one, velocities, and log touch of toe and heel."""
+        mj_model = self.mj_model
+        touch = jnp.hstack(
+            [_sensor(mj_model, data, "touch_toe"), _sensor(mj_model, data, "touch_heel")]
+        )
+        return jnp.concatenate([data.qpos[1:], data.qvel, jnp.log1p(touch)])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Standing tall times hopping forward, or times small control when standing."""
+        mj_model = self.mj_model
+        torso, foot = mj_model.body("torso").id, mj_model.body("foot").id
+        height = next_data.xipos[torso, -1] - next_data.xipos[foot, -1]
+        standing = tolerance(height, (0.6, 2))
+        if not self.hopping:
+            return standing * ((_small_control(act) + 4) / 5)
+        hopping = tolerance(
+            _sensor(mj_model, next_data, "torso_subtreelinvel")[0],
+            bounds=(2.0, float("inf")),
+            margin=2.0 / 2,
+            value_at_margin=0.5,
+            sigmoid="linear",
+        )
+        return standing * hopping
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate on a NaN in the state."""
+        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
-class HopperHop:
+class HopperHop(_Hopper):
     """Hop a planar one-legged body forward; ``playground/HopperHop``.
 
     Attributes:
@@ -1042,43 +851,9 @@ class HopperHop:
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("hopper.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _hopper_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _hopper_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _hopper_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class HopperStand:
+class HopperStand(_Hopper):
     """Stand a planar one-legged body up; ``playground/HopperStand``.
 
     Attributes:
@@ -1095,10 +870,20 @@ class HopperStand:
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
 
+
+class _Humanoid:
+    """Stand tall and upright, moving at ``move_speed`` unless it is zero."""
+
+    move_speed: ClassVar[float]
+    backend: Backend[Data]
+    ctrl_dt: float
+    sim_dt: float
+    episode_length: int
+
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
         """Playground's model at ``sim_dt``."""
-        return _compile(_text("hopper.xml"), self.sim_dt)
+        return _compile(_text("humanoid.xml"), self.sim_dt)
 
     @property
     def frame_skip(self) -> int:
@@ -1110,83 +895,72 @@ class HopperStand:
         return _build(self)
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _hopper_reset(self, key, phys)
+        """The model's reference pose; Playground does not randomize it."""
+        return _init(phys, jnp.asarray(phys.mj_model.qpos0))
 
     def ctrl(self, act: jax.Array, /) -> jax.Array:
         """Apply the action as control."""
         return act
 
     def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _hopper_obs(self, data)
+        """Joint angles, head height, extremities, torso orientation, and velocities."""
+        mj_model = self.mj_model
+        torso, head = mj_model.body("torso").id, mj_model.body("head").id
+        limbs = jnp.array(
+            [
+                mj_model.body(side + limb).id
+                for side in ("left_", "right_")
+                for limb in ("hand", "foot")
+            ]
+        )
+        extremities = (data.xpos[limbs] - data.xpos[torso]) @ data.xmat[torso]
+        return jnp.concatenate(
+            [
+                data.qpos[7:],
+                data.xpos[head, -1].reshape(1),
+                extremities.ravel(),
+                data.xmat[torso, 2],
+                _sensor(mj_model, data, "torso_subtreelinvel"),
+                data.qvel,
+            ]
+        )
 
     def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _hopper_reward(self, act, next_data)
+        """Standing upright times moving at the target speed times small control."""
+        mj_model = self.mj_model
+        standing = tolerance(
+            next_data.xpos[mj_model.body("head").id, -1], bounds=(1.4, float("inf")), margin=1.4 / 4
+        )
+        upright = tolerance(
+            next_data.xmat[mj_model.body("torso").id, 2, 2],
+            bounds=(0.9, float("inf")),
+            sigmoid="linear",
+            margin=1.9,
+            value_at_margin=0,
+        )
+        stand_reward = standing * upright
+        small_control = (4 + _small_control(act)) / 5
+        velocity = _sensor(mj_model, next_data, "torso_subtreelinvel")[:2]
+        if self.move_speed == 0.0:
+            move_reward = tolerance(velocity, margin=2).mean()
+        else:
+            move = tolerance(
+                jnp.linalg.norm(velocity),
+                bounds=(self.move_speed, float("inf")),
+                margin=self.move_speed,
+                value_at_margin=0,
+                sigmoid="linear",
+            )
+            move_reward = (5 * move + 1) / 6
+        return stand_reward * move_reward * small_control
 
     def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
         """Terminate on a NaN in the state."""
         return _unstable(next_data)
 
 
-def _humanoid_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """The model's reference pose; Playground does not randomize it."""
-    return _init(phys, jnp.asarray(phys.mj_model.qpos0))
-
-
-def _humanoid_obs(task: Any, data: Data) -> jax.Array:
-    """Joint angles, head height, extremities, torso orientation, and velocities."""
-    mj_model = task.mj_model
-    torso, head = mj_model.body("torso").id, mj_model.body("head").id
-    limbs = jnp.array(
-        [mj_model.body(side + limb).id for side in ("left_", "right_") for limb in ("hand", "foot")]
-    )
-    extremities = (data.xpos[limbs] - data.xpos[torso]) @ data.xmat[torso]
-    return jnp.concatenate(
-        [
-            data.qpos[7:],
-            data.xpos[head, -1].reshape(1),
-            extremities.ravel(),
-            data.xmat[torso, 2],
-            _sensor(mj_model, data, "torso_subtreelinvel"),
-            data.qvel,
-        ]
-    )
-
-
-def _humanoid_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Standing upright times moving at the target speed times small control."""
-    mj_model = task.mj_model
-    standing = tolerance(
-        data.xpos[mj_model.body("head").id, -1], bounds=(1.4, float("inf")), margin=1.4 / 4
-    )
-    upright = tolerance(
-        data.xmat[mj_model.body("torso").id, 2, 2],
-        bounds=(0.9, float("inf")),
-        sigmoid="linear",
-        margin=1.9,
-        value_at_margin=0,
-    )
-    stand_reward = standing * upright
-    small_control = (4 + _small_control(act)) / 5
-    velocity = _sensor(mj_model, data, "torso_subtreelinvel")[:2]
-    if task.move_speed == 0.0:
-        move_reward = tolerance(velocity, margin=2).mean()
-    else:
-        move = tolerance(
-            jnp.linalg.norm(velocity),
-            bounds=(task.move_speed, float("inf")),
-            margin=task.move_speed,
-            value_at_margin=0,
-            sigmoid="linear",
-        )
-        move_reward = (5 * move + 1) / 6
-    return stand_reward * move_reward * small_control
-
-
 @dataclasses.dataclass(frozen=True)
-class HumanoidRun:
+class HumanoidRun(_Humanoid):
     """Run a humanoid at 10 m/s; ``playground/HumanoidRun``.
 
     Attributes:
@@ -1203,43 +977,9 @@ class HumanoidRun:
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("humanoid.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _humanoid_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _humanoid_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _humanoid_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class HumanoidStand:
+class HumanoidStand(_Humanoid):
     """Stand a humanoid still; ``playground/HumanoidStand``.
 
     Attributes:
@@ -1256,43 +996,9 @@ class HumanoidStand:
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("humanoid.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _humanoid_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _humanoid_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _humanoid_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class HumanoidWalk:
+class HumanoidWalk(_Humanoid):
     """Walk a humanoid at 1 m/s; ``playground/HumanoidWalk``.
 
     Attributes:
@@ -1308,40 +1014,6 @@ class HumanoidWalk:
     ctrl_dt: float = 0.025
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
-
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("humanoid.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _humanoid_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _humanoid_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _humanoid_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1468,56 +1140,82 @@ class PointMass:
         return near_target * ((_small_control(act) + 4) / 5)
 
 
-def _reacher_model(task: Any) -> structs.MjModel:
-    """The model with the target sized for the task."""
-    spec = specs.MjSpec.from_string(_text("reacher.xml"), _common())
-    spec.body("target").first_geom().size[0] = task.target_size
-    return _compile_spec(spec, task.sim_dt)
-
-
-def _reacher_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Random arm angles and a target in an annulus around the base."""
-    mj_model = phys.mj_model
-    _, key1, key2, key3, key4 = jrd.split(key, 5)
-    shoulder = mj_model.joint("shoulder").id
-    wrist = mj_model.joint("wrist").id
-    qpos = jnp.zeros(mj_model.nq)
-    qpos = qpos.at[mj_model.jnt_qposadr[shoulder]].set(
-        jrd.uniform(key1, (), minval=-jnp.pi, maxval=jnp.pi)
-    )
-    qpos = qpos.at[mj_model.jnt_qposadr[wrist]].set(
-        jrd.uniform(
-            key2, (), minval=mj_model.jnt_range[wrist, 0], maxval=mj_model.jnt_range[wrist, 1]
-        )
-    )
-    data = _init(phys, qpos)
-    angle = jrd.uniform(key3, ()) * 2 * jnp.pi
-    radius = jrd.uniform(key4, (), minval=0.05, maxval=0.2)
-    xy = radius * jnp.array([jnp.sin(angle), jnp.cos(angle)])
-    mocap = mj_model.body("target").mocapid[0]
-    return phys.replace(data, mocap_pos=data.mocap_pos.at[mocap, :2].set(xy))
-
-
 def _reacher_to_target(mj_model: structs.MjModel, data: Data) -> jax.Array:
     """Planar vector from the finger to the target."""
     target, finger = mj_model.geom("target").id, mj_model.geom("finger").id
     return data.geom_xpos[target, :2] - data.geom_xpos[finger, :2]
 
 
-def _reacher_obs(task: Any, data: Data) -> jax.Array:
-    """Positions, finger-to-target vector, and velocities."""
-    return jnp.concatenate([data.qpos, _reacher_to_target(task.mj_model, data), data.qvel])
+class _Reacher:
+    """Reach a target of radius ``target_size`` with the finger."""
 
+    target_size: ClassVar[float]
+    backend: Backend[Data]
+    ctrl_dt: float
+    sim_dt: float
+    episode_length: int
 
-def _reacher_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """One while the finger touches the target."""
-    mj_model = task.mj_model
-    radii = mj_model.geom_size[[mj_model.geom("target").id, mj_model.geom("finger").id], 0].sum()
-    return tolerance(jnp.linalg.norm(_reacher_to_target(mj_model, data)), (0, radii))
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """The model with the target sized for the self."""
+        spec = specs.MjSpec.from_string(_text("reacher.xml"), _common())
+        spec.body("target").first_geom().size[0] = self.target_size
+        return _compile_spec(spec, self.sim_dt)
+
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _frame_skip(self)
+
+    def build(self) -> PlaygroundEnv:
+        """Compose the task with its backend."""
+        return _build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Random arm angles and a target in an annulus around the base."""
+        mj_model = phys.mj_model
+        _, key1, key2, key3, key4 = jrd.split(key, 5)
+        shoulder = mj_model.joint("shoulder").id
+        wrist = mj_model.joint("wrist").id
+        qpos = jnp.zeros(mj_model.nq)
+        qpos = qpos.at[mj_model.jnt_qposadr[shoulder]].set(
+            jrd.uniform(key1, (), minval=-jnp.pi, maxval=jnp.pi)
+        )
+        qpos = qpos.at[mj_model.jnt_qposadr[wrist]].set(
+            jrd.uniform(
+                key2, (), minval=mj_model.jnt_range[wrist, 0], maxval=mj_model.jnt_range[wrist, 1]
+            )
+        )
+        data = _init(phys, qpos)
+        angle = jrd.uniform(key3, ()) * 2 * jnp.pi
+        radius = jrd.uniform(key4, (), minval=0.05, maxval=0.2)
+        xy = radius * jnp.array([jnp.sin(angle), jnp.cos(angle)])
+        mocap = mj_model.body("target").mocapid[0]
+        return phys.replace(data, mocap_pos=data.mocap_pos.at[mocap, :2].set(xy))
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Positions, finger-to-target vector, and velocities."""
+        return jnp.concatenate([data.qpos, _reacher_to_target(self.mj_model, data), data.qvel])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """One while the finger touches the target."""
+        mj_model = self.mj_model
+        radii = mj_model.geom_size[
+            [mj_model.geom("target").id, mj_model.geom("finger").id], 0
+        ].sum()
+        return tolerance(jnp.linalg.norm(_reacher_to_target(mj_model, next_data)), (0, radii))
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate on a NaN in the state."""
+        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
-class ReacherEasy:
+class ReacherEasy(_Reacher):
     """Reach a large target with a two-link arm; ``playground/ReacherEasy``.
 
     Attributes:
@@ -1534,43 +1232,9 @@ class ReacherEasy:
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _reacher_model(self)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _reacher_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _reacher_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _reacher_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class ReacherHard:
+class ReacherHard(_Reacher):
     """Reach a small target with a two-link arm; ``playground/ReacherHard``.
 
     Attributes:
@@ -1586,40 +1250,6 @@ class ReacherHard:
     ctrl_dt: float = 0.02
     sim_dt: float = 0.005
     episode_length: int = _EPISODE_LENGTH
-
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _reacher_model(self)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _reacher_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _reacher_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _reacher_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1734,39 +1364,68 @@ class SwimmerSwimmer6:
         return ElementTree.tostring(mjcf, encoding="unicode")
 
 
-def _walker_reset(task: Any, key: jax.Array, phys: Physics[Data]) -> Data:
-    """Random root angle and joint angles within their limits."""
-    return _init(phys, _joint_reset(key, phys.mj_model))
+class _Walker:
+    """Stand tall and upright, moving at ``move_speed`` unless it is zero."""
 
+    move_speed: ClassVar[float]
+    backend: Backend[Data]
+    ctrl_dt: float
+    sim_dt: float
+    episode_length: int
 
-def _walker_obs(task: Any, data: Data) -> jax.Array:
-    """Body orientations, torso height, and velocities."""
-    torso = task.mj_model.body("torso").id
-    orientations = data.xmat[1:, [0, 0], [0, 2]].ravel()
-    return jnp.concatenate([orientations, data.xmat[torso, 2, 2].reshape(1), data.qvel])
+    @functools.cached_property
+    def mj_model(self) -> structs.MjModel:
+        """Playground's model at ``sim_dt``."""
+        return _compile(_text("walker.xml"), self.sim_dt)
 
+    @property
+    def frame_skip(self) -> int:
+        """Physics steps per control step."""
+        return _frame_skip(self)
 
-def _walker_reward(task: Any, act: jax.Array, data: Data) -> jax.Array:
-    """Standing tall and upright, times moving at the target speed when moving."""
-    mj_model = task.mj_model
-    torso = mj_model.body("torso").id
-    standing = tolerance(data.xpos[torso, -1], bounds=(1.2, float("inf")), margin=1.2 / 2)
-    upright = (1 + data.xmat[torso, 2, 2]) / 2
-    stand_reward = (3 * standing + upright) / 4
-    if task.move_speed == 0.0:
-        return stand_reward
-    move_reward = tolerance(
-        _sensor(mj_model, data, "torso_subtreelinvel")[0],
-        bounds=(task.move_speed, float("inf")),
-        margin=task.move_speed / 2,
-        value_at_margin=0.5,
-        sigmoid="linear",
-    )
-    return stand_reward * (5 * move_reward + 1) / 6
+    def build(self) -> PlaygroundEnv:
+        """Compose the task with its backend."""
+        return _build(self)
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """Random root angle and joint angles within their limits."""
+        return _init(phys, _joint_reset(key, phys.mj_model))
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Body orientations, torso height, and velocities."""
+        torso = self.mj_model.body("torso").id
+        orientations = data.xmat[1:, [0, 0], [0, 2]].ravel()
+        return jnp.concatenate([orientations, data.xmat[torso, 2, 2].reshape(1), data.qvel])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Standing tall and upright, times moving at the target speed when moving."""
+        mj_model = self.mj_model
+        torso = mj_model.body("torso").id
+        standing = tolerance(next_data.xpos[torso, -1], bounds=(1.2, float("inf")), margin=1.2 / 2)
+        upright = (1 + next_data.xmat[torso, 2, 2]) / 2
+        stand_reward = (3 * standing + upright) / 4
+        if self.move_speed == 0.0:
+            return stand_reward
+        move_reward = tolerance(
+            _sensor(mj_model, next_data, "torso_subtreelinvel")[0],
+            bounds=(self.move_speed, float("inf")),
+            margin=self.move_speed / 2,
+            value_at_margin=0.5,
+            sigmoid="linear",
+        )
+        return stand_reward * (5 * move_reward + 1) / 6
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Terminate on a NaN in the state."""
+        return _unstable(next_data)
 
 
 @dataclasses.dataclass(frozen=True)
-class WalkerRun:
+class WalkerRun(_Walker):
     """Run a planar walker at 8 m/s; ``playground/WalkerRun``.
 
     Attributes:
@@ -1783,43 +1442,9 @@ class WalkerRun:
     sim_dt: float = 0.0025
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("walker.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _walker_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _walker_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _walker_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class WalkerStand:
+class WalkerStand(_Walker):
     """Stand a planar walker up; ``playground/WalkerStand``.
 
     Attributes:
@@ -1836,43 +1461,9 @@ class WalkerStand:
     sim_dt: float = 0.0025
     episode_length: int = _EPISODE_LENGTH
 
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("walker.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _walker_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _walker_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _walker_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
-
 
 @dataclasses.dataclass(frozen=True)
-class WalkerWalk:
+class WalkerWalk(_Walker):
     """Walk a planar walker at 1 m/s; ``playground/WalkerWalk``.
 
     Attributes:
@@ -1888,40 +1479,6 @@ class WalkerWalk:
     ctrl_dt: float = 0.025
     sim_dt: float = 0.0025
     episode_length: int = _EPISODE_LENGTH
-
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """Playground's model at ``sim_dt``."""
-        return _compile(_text("walker.xml"), self.sim_dt)
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _frame_skip(self)
-
-    def build(self) -> PlaygroundEnv:
-        """Compose the task with its backend."""
-        return _build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """Draw an initial state as Playground does."""
-        return _walker_reset(self, key, phys)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Playground's observation."""
-        return _walker_obs(self, data)
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Playground's reward after the step."""
-        return _walker_reward(self, act, next_data)
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Terminate on a NaN in the state."""
-        return _unstable(next_data)
 
 
 RECIPES = (
