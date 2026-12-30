@@ -56,69 +56,12 @@ def _mouth_to_target(mj_model: structs.MjModel, data: Data) -> jax.Array:
     return jnp.dot(data.mocap_pos[0] - data.geom_xpos[mouth], data.geom_xmat[mouth])
 
 
-@dataclasses.dataclass(frozen=True)
-class FishUpright:
-    """Keep a swimming fish upright; ``dmc/FishUpright``.
+class _Fish:
+    """What the fish tasks share."""
 
-    Attributes:
-        backend: Physics backend constructor.
-        time_limit: Episode duration in seconds.
-    """
-
-    name: ClassVar[str] = "dmc/FishUpright"
     control_timestep: ClassVar[float | None] = 0.04
-    backend: Backend[Data] = physics.Mujoco
-    time_limit: float = 40
-
-    @functools.cached_property
-    def mj_model(self) -> structs.MjModel:
-        """dm_control's model."""
-        return _common.compile_xml("fish.xml", mocap=("target",))
-
-    @property
-    def frame_skip(self) -> int:
-        """Physics steps per control step."""
-        return _common.frame_skip(self)
-
-    def build(self) -> DmcEnv:
-        """Compose the task with its backend."""
-        return _common.build(self)
-
-    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
-        """A random orientation and random tail and fin angles, at rest."""
-        return phys.init(_pose(phys.mj_model, key), jnp.zeros(phys.mj_model.nv))
-
-    def obs(self, data: Data, /) -> jax.Array:
-        """Tail and fin angles, uprightness, and velocities."""
-        angles = data.qpos[_addresses(self.mj_model, "qpos")]
-        return jnp.concatenate([angles, _upright(self.mj_model, data)[None], data.qvel])
-
-    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Tolerance of uprightness, one only when upright."""
-        return tolerance(_upright(self.mj_model, next_data), bounds=(1, 1), margin=1)
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Never terminate."""
-        return jnp.bool_(False)
-
-
-@dataclasses.dataclass(frozen=True)
-class FishSwim:
-    """Swim a fish to a target with its mouth; ``dmc/FishSwim``.
-
-    Attributes:
-        backend: Physics backend constructor.
-        time_limit: Episode duration in seconds.
-    """
-
-    name: ClassVar[str] = "dmc/FishSwim"
-    control_timestep: ClassVar[float | None] = 0.04
-    backend: Backend[Data] = physics.Mujoco
-    time_limit: float = 40
+    backend: Backend[Data]
+    time_limit: float
 
     @functools.cached_property
     def mj_model(self) -> structs.MjModel:
@@ -133,6 +76,55 @@ class FishSwim:
     def build(self) -> DmcEnv:
         """Compose the task with its backend."""
         return _common.build(self)
+
+    def ctrl(self, act: jax.Array, /) -> jax.Array:
+        """Apply the action as control."""
+        return act
+
+    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Never terminate."""
+        return jnp.bool_(False)
+
+
+@dataclasses.dataclass(frozen=True)
+class FishUpright(_Fish):
+    """Keep a swimming fish upright; ``dmc/FishUpright``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        time_limit: Episode duration in seconds.
+    """
+
+    name: ClassVar[str] = "dmc/FishUpright"
+    backend: Backend[Data] = physics.Mujoco
+    time_limit: float = 40
+
+    def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
+        """A random orientation and random tail and fin angles, at rest."""
+        return phys.init(_pose(phys.mj_model, key), jnp.zeros(phys.mj_model.nv))
+
+    def obs(self, data: Data, /) -> jax.Array:
+        """Tail and fin angles, uprightness, and velocities."""
+        angles = data.qpos[_addresses(self.mj_model, "qpos")]
+        return jnp.concatenate([angles, _upright(self.mj_model, data)[None], data.qvel])
+
+    def reward(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
+        """Tolerance of uprightness, one only when upright."""
+        return tolerance(_upright(self.mj_model, next_data), bounds=(1, 1), margin=1)
+
+
+@dataclasses.dataclass(frozen=True)
+class FishSwim(_Fish):
+    """Swim a fish to a target with its mouth; ``dmc/FishSwim``.
+
+    Attributes:
+        backend: Physics backend constructor.
+        time_limit: Episode duration in seconds.
+    """
+
+    name: ClassVar[str] = "dmc/FishSwim"
+    backend: Backend[Data] = physics.Mujoco
+    time_limit: float = 40
 
     def reset(self, key: jax.Array, phys: Physics[Data], /) -> Data:
         """A random orientation, tail and fin angles, and target position, at rest."""
@@ -165,11 +157,3 @@ class FishSwim:
         in_target = tolerance(distance, bounds=(0, radii), margin=2 * radii)
         is_upright = 0.5 * (_upright(mj_model, next_data) + 1)
         return (7 * in_target + is_upright) / 8
-
-    def ctrl(self, act: jax.Array, /) -> jax.Array:
-        """Apply the action as control."""
-        return act
-
-    def term(self, data: Data, act: jax.Array, next_data: Data, /) -> jax.Array:
-        """Never terminate."""
-        return jnp.bool_(False)
