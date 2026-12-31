@@ -820,6 +820,10 @@ class MjxWarp:
         """Device model, built eagerly even when first accessed inside a trace."""
         with jax.ensure_compile_time_eval(), jax.enable_x64(False):
             model = mjx.put_model(self.mj_model, impl="warp")
+        # C MuJoCo collides two boxes with mjc_BoxBox, whatever this flag. MuJoCo Warp runs its
+        # port of it only with the flag set, else a convex collider that misses the contacts of
+        # boxes that barely overlap; the flag changes nothing else there.
+        model = _disabled(model, int(enums.mjtDisableBit.mjDSBL_NATIVECCD))
         opt = model.opt._impl.replace(run_rne_postconstraint=self.contact_forces)
         return model.replace(opt=model.opt.replace(_impl=opt))
 

@@ -661,6 +661,22 @@ def test_warp_allocates_requested_buffers():
     assert (impl.naconmax, impl.njmax) == (7, 11)
 
 
+def test_boxes_touch_on_warp_as_on_c_mujoco():
+    """A box resting on another, overlapping it by 1e-5, touches it at four corners."""
+    box = '<geom type="box" size=".02 .02 .02"/>'
+    body = f'<body><joint type="slide" axis="0 0 1"/>{box}</body>'
+    mj_model = structs.MjModel.from_xml_string(
+        f"<mujoco><worldbody>{box}{body}</worldbody></mujoco>"
+    )
+    mj_data = structs.MjData(mj_model)
+    phys = physics.MjxWarp(mj_model, naconmax=8, njmax=32)
+    for overlap in (1e-5, 1e-3):
+        mj_data.qpos[:] = 0.04 - overlap
+        functions.mj_forward(mj_model, mj_data)
+        data = phys.init(jnp.array(mj_data.qpos), jnp.zeros(1))
+        assert int(data.ncon) == mj_data.ncon == 4, overlap
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_one_ctrl_steps_a_batch_of_worlds(backend):
     phys = backend(physics.load(ASSET))
