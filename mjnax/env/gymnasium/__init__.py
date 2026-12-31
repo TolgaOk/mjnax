@@ -15,6 +15,11 @@ MuJoCo 3, which ``Pusher-v4`` requires. MuJoCo 4.1 steps Hopper, Ant, Humanoid,
 HumanoidStandup, and Pusher differently, so the v4 tasks step only the pinned MuJoCo 2.3.7
 engine, on the ``Mujoco`` backend, and match Gymnasium on MuJoCo 2.3.7 from the same state.
 Their frame skips are fixed, as the v4 constructors take none.
+
+The ``Mujoco`` backend is stricter than Gymnasium when MuJoCo warns, as it does when a
+simulation diverges or an action is NaN: the call raises, naming the world and the warning.
+Gymnasium ignores the warning and steps on, from the state MuJoCo reset the world to or
+without the action.
 """
 
 from __future__ import annotations
