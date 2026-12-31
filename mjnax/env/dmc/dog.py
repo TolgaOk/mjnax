@@ -3,7 +3,7 @@
 The dog's meshes and textures, 20 MB, are not shipped: the first model that needs them
 downloads dm_control's wheel of the release the ports follow from PyPI, in one request,
 takes them out of it, checks each against its SHA-256 digest, and keeps them in
-``mjnax.data.cache_dir()``.
+``mjnax.download.cache_dir()``.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from mujoco import _enums as enums
 from mujoco import _functions as functions
 from mujoco import _structs as structs
 
-from mjnax.data.dataset import cache_dir, fetch
+from mjnax.download import cache_dir, fetch
 from mjnax.env import physics
 from mjnax.env.dmc import _common
 from mjnax.env.dmc._common import Backend, Data, DmcEnv
@@ -64,8 +64,10 @@ def files() -> dict[str, bytes]:
     digests = dict(zip(manifest[1::2], manifest[::2], strict=True))
     root = cache_dir() / "dmc" / f"dm_control-{_RELEASE}" / "dog_assets"
     if not all((root / name).exists() for name in digests):
-        wheel = fetch(_WHEEL, root.parent / _WHEEL.rsplit("/", 1)[1], _WHEEL_SHA256)
-        unpack(wheel, digests, root)
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root.parent) as directory:
+            wheel = fetch(_WHEEL, Path(directory) / _WHEEL.rsplit("/", 1)[1], _WHEEL_SHA256)
+            unpack(wheel, digests, root)
     return {name: _checked(root / name, digest) for name, digest in digests.items()}
 
 

@@ -33,7 +33,8 @@ from typing import Any
 import h5py
 import numpy as np
 
-from mjnax.data.dataset import Dataset, Transitions, fetch
+from mjnax.data.dataset import Dataset, Transitions
+from mjnax.download import fetch
 
 
 @dataclasses.dataclass(frozen=True)

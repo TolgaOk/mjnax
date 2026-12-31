@@ -206,6 +206,25 @@ def test_dog_assets_come_out_of_the_wheel_checked(tmp_path):
         dog.unpack(wheel, {"a.stl": "0" * 64}, tmp_path / "other")
 
 
+def test_dog_assets_leave_no_wheel_in_the_cache(tmp_path, monkeypatch):
+    import hashlib
+    import zipfile
+
+    from mjnax.env.dmc import _common, dog
+
+    wheel = tmp_path / "dm_control.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("dm_control/suite/dog_assets/a.stl", b"bone")
+    (tmp_path / "dog_assets.sha256").write_text(f"{hashlib.sha256(b'bone').hexdigest()}  a.stl\n")
+    monkeypatch.setattr(_common, "ASSETS", tmp_path)
+    monkeypatch.setattr(dog, "_WHEEL", wheel.as_uri())
+    monkeypatch.setattr(dog, "_WHEEL_SHA256", hashlib.sha256(wheel.read_bytes()).hexdigest())
+    monkeypatch.setenv("MJNAX_DATA_DIR", str(tmp_path / "cache"))
+    assert dog.files.__wrapped__() == {"a.stl": b"bone"}
+    cached = [path.name for path in (tmp_path / "cache").rglob("*") if path.is_file()]
+    assert cached == ["a.stl"]
+
+
 def test_terrain_zoom_matches_scipy():
     from scipy import ndimage
 
