@@ -25,6 +25,9 @@
 // A call fails, as on a MuJoCo error, if MuJoCo warns in any world (see kWarnings): it then
 // changed the physics to carry on, resetting a world whose state went bad, dropping
 // contacts or constraints, or ignoring a bad control, and the outputs would hide it.
+//
+// A program compiled for an NVIDIA GPU calls the same code: the worlds still run on the CPU,
+// between copies of the batch to and from pinned host memory (see RunFromGpu).
 
 #include <mujoco/mujoco.h>
 
@@ -50,6 +53,9 @@
 
 #if !defined(_WIN32)
 #include <pthread.h>
+#endif
+#if defined(__linux__)
+#include <dlfcn.h>
 #endif
 
 #include "xla/ffi/api/ffi.h"
@@ -794,6 +800,121 @@ std::string RunBatch(Context* ctx, const Program& main, const Program* alternati
   return job.failed ? job.error : std::string();
 }
 
+// ---------------------------------------------------------------------- gpu
+
+#if defined(__linux__)
+
+// The CUDA driver's functions that move a batch between a GPU and the host. They are opened
+// when the first batch arrives from a GPU, whose program has the driver loaded, so that the
+// library needs no CUDA to build or to load.
+struct Driver {
+  using Address = unsigned long long;
+  static constexpr unsigned kPortable = 1;  // CU_MEMHOSTALLOC_PORTABLE: pinned for every GPU
+
+  int (*context_of)(void* stream, void** context) = nullptr;
+  int (*push)(void* context) = nullptr;
+  int (*pop)(void** context) = nullptr;
+  int (*to_host)(void* to, Address from, size_t bytes, void* stream) = nullptr;
+  int (*to_gpu)(Address to, const void* from, size_t bytes, void* stream) = nullptr;
+  int (*wait)(void* stream) = nullptr;
+  int (*allocate)(void** host, size_t bytes, unsigned flags) = nullptr;
+  int (*free)(void* host) = nullptr;
+  bool found = false;
+
+  Driver() {
+    void* library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) return;
+    auto open = [&](auto& function, const char* name) {
+      function = reinterpret_cast<std::decay_t<decltype(function)>>(dlsym(library, name));
+      return function != nullptr;
+    };
+    found = open(context_of, "cuStreamGetCtx") && open(push, "cuCtxPushCurrent_v2") &&
+            open(pop, "cuCtxPopCurrent_v2") && open(to_host, "cuMemcpyDtoHAsync_v2") &&
+            open(to_gpu, "cuMemcpyHtoDAsync_v2") && open(wait, "cuStreamSynchronize") &&
+            open(allocate, "cuMemHostAlloc") && open(free, "cuMemFreeHost");
+  }
+};
+
+// Run a batch whose buffers, of ``in_bytes`` and ``out_bytes``, are on the GPU of ``stream``:
+// wait for the inputs, copied to pinned host memory, run the batch on the pool, and wait for
+// the outputs, copied back. Returns why it failed, or "".
+std::string RunFromGpu(void* stream, Context* ctx, const Program& main,
+                       const Program* alternative, int64_t size, bool f64, int num_in,
+                       const void* const* in, const size_t* in_bytes, void* const* out,
+                       const size_t* out_bytes) {
+  static const Driver driver;
+  static std::mutex mu;  // guards the pinned memory, which batches reuse and grow
+  static char* pinned = nullptr;
+  static size_t capacity = 0;
+  if (!driver.found) return "the CUDA driver library, libcuda.so.1, is missing";
+
+  std::lock_guard<std::mutex> lock(mu);
+  void* gpu = nullptr;
+  if (driver.context_of(stream, &gpu) != 0 || driver.push(gpu) != 0) return "no CUDA context";
+  struct Pop {
+    ~Pop() {
+      void* context = nullptr;
+      driver.pop(&context);
+    }
+    const Driver& driver;
+  } pop{driver};
+
+  auto aligned = [](size_t bytes) { return (bytes + 63) & ~static_cast<size_t>(63); };
+  size_t total = 0;
+  for (int k = 0; k < num_in; ++k) total += aligned(in_bytes[k]);
+  for (int k = 0; k < kNumFields; ++k) total += aligned(out_bytes[k]);
+  if (total > capacity) {
+    if (pinned != nullptr) driver.free(pinned);
+    pinned = nullptr;
+    capacity = 0;
+    if (driver.allocate(reinterpret_cast<void**>(&pinned), total, Driver::kPortable) != 0) {
+      pinned = nullptr;
+      return "cannot allocate pinned host memory for the batch";
+    }
+    capacity = total;
+  }
+
+  std::array<const void*, 1 + 2 * kNumInputs> host_in{};
+  std::array<void*, kNumFields> host_out{};
+  char* next = pinned;
+  int failed = 0;
+  for (int k = 0; k < num_in; ++k) {
+    host_in[k] = next;
+    if (in_bytes[k] > 0) {
+      failed |= driver.to_host(next, reinterpret_cast<Driver::Address>(in[k]), in_bytes[k], stream);
+    }
+    next += aligned(in_bytes[k]);
+  }
+  failed |= driver.wait(stream);
+  if (failed != 0) return "cannot copy the batch from the GPU";
+
+  for (int k = 0; k < kNumFields; ++k) {
+    host_out[k] = next;
+    next += aligned(out_bytes[k]);
+  }
+  std::string error =
+      RunBatch(ctx, main, alternative, size, f64, host_in.data(), host_out.data());
+  if (!error.empty()) return error;
+
+  for (int k = 0; k < kNumFields; ++k) {
+    if (out_bytes[k] > 0) {
+      failed |= driver.to_gpu(reinterpret_cast<Driver::Address>(out[k]), host_out[k],
+                              out_bytes[k], stream);
+    }
+  }
+  failed |= driver.wait(stream);
+  return failed != 0 ? "cannot copy the batch to the GPU" : "";
+}
+
+#else
+
+std::string RunFromGpu(void*, Context*, const Program&, const Program*, int64_t, bool, int,
+                       const void* const*, const size_t*, void* const*, const size_t*) {
+  return "programs compiled for a GPU run only on Linux";
+}
+
+#endif
+
 // ------------------------------------------------------------------ handler
 
 // The handler's attributes:
@@ -805,12 +926,13 @@ std::string RunBatch(Context* ctx, const Program& main, const Program* alternati
 //   inputs   [flag, alternative's fields..., program's fields...] with an alternative,
 //            else [program's fields...]; a field is one of mjData or of mjModel
 //   outputs  every field of kFields, in order
+// They are on the GPU of ``stream``, or on the host if it is null.
 using Ints = ffi::Span<const int64_t>;
 
 const int64_t* Begin(Ints span) { return span.size() == 0 ? nullptr : &span[0]; }
 
-ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_hi,
-                  int64_t key_lo, Ints program, Ints inputs, Ints alternative,
+ffi::Error Handle(void* stream, ffi::RemainingArgs args, ffi::RemainingRets rets,
+                  int64_t key_hi, int64_t key_lo, Ints program, Ints inputs, Ints alternative,
                   Ints alternative_inputs) {
   if (g_api == nullptr) return ffi::Error::Internal("mjnax: native library not initialized");
   for (const auto& [global, value, also] : g_api->fixed) {
@@ -838,6 +960,8 @@ ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_
 
   std::array<const void*, 1 + 2 * kNumInputs> in{};
   std::array<void*, kNumFields> out{};
+  std::array<size_t, 1 + 2 * kNumInputs> in_bytes{};
+  std::array<size_t, kNumFields> out_bytes{};
   ffi::DataType dtype = ffi::DataType::INVALID;
   int64_t size = -1;
   auto check = [&](ffi::DataType t, size_t elements, int count) -> bool {
@@ -864,6 +988,7 @@ ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_
       return ffi::Error::InvalidArgument("mjnax: input buffer does not match the model");
     }
     in[k] = buf->untyped_data();
+    in_bytes[k] = buf->size_bytes();
   }
   for (int k = 0; k < kNumFields; ++k) {
     auto buf = rets.get<ffi::AnyBuffer>(k);
@@ -872,27 +997,49 @@ ffi::Error Handle(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_
       return ffi::Error::InvalidArgument("mjnax: output buffer does not match the model");
     }
     out[k] = (*buf)->untyped_data();
+    out_bytes[k] = (*buf)->size_bytes();
   }
   if (size < 0) return ffi::Error::InvalidArgument("mjnax: cannot infer the batch size");
   if (size == 0) return ffi::Error::Success();
 
-  std::string error = RunBatch(ctx.get(), main, branch ? &other : nullptr, size,
-                               dtype == ffi::DataType::F64, in.data(), out.data());
+  bool f64 = dtype == ffi::DataType::F64;
+  const Program* second = branch ? &other : nullptr;
+  std::string error =
+      stream == nullptr
+          ? RunBatch(ctx.get(), main, second, size, f64, in.data(), out.data())
+          : RunFromGpu(stream, ctx.get(), main, second, size, f64, num_in, in.data(),
+                       in_bytes.data(), out.data(), out_bytes.data());
   if (!error.empty()) return ffi::Error::Internal("mjnax: " + error);
   return ffi::Error::Success();
 }
 
-// The handler: a C++ exception, such as std::bad_alloc, must not cross XLA's C interface.
-ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_hi,
-                  int64_t key_lo, Ints program, Ints inputs, Ints alternative,
-                  Ints alternative_inputs) {
+// Handle without letting a C++ exception, such as std::bad_alloc, cross XLA's C interface.
+template <typename... Args>
+ffi::Error Guarded(Args... args) {
   try {
-    return Handle(args, rets, key_hi, key_lo, program, inputs, alternative, alternative_inputs);
+    return Handle(args...);
   } catch (const std::exception& error) {
     return ffi::Error::Internal(std::string("mjnax: ") + error.what());
   } catch (...) {
     return ffi::Error::Internal("mjnax: unknown C++ exception");
   }
+}
+
+// The handler of programs compiled for the CPU.
+ffi::Error Mujoco(ffi::RemainingArgs args, ffi::RemainingRets rets, int64_t key_hi,
+                  int64_t key_lo, Ints program, Ints inputs, Ints alternative,
+                  Ints alternative_inputs) {
+  return Guarded(static_cast<void*>(nullptr), args, rets, key_hi, key_lo, program, inputs,
+                 alternative, alternative_inputs);
+}
+
+// The handler of programs compiled for an NVIDIA GPU, whose stream orders the copies.
+ffi::Error MujocoFromGpu(void* stream, ffi::RemainingArgs args, ffi::RemainingRets rets,
+                         int64_t key_hi, int64_t key_lo, Ints program, Ints inputs,
+                         Ints alternative, Ints alternative_inputs) {
+  if (stream == nullptr) return ffi::Error::Internal("mjnax: a GPU program without a stream");
+  return Guarded(stream, args, rets, key_hi, key_lo, program, inputs, alternative,
+                 alternative_inputs);
 }
 
 }  // namespace
@@ -908,10 +1055,26 @@ XLA_FFI_DEFINE_HANDLER(kMujoco, Mujoco,
                            .Attr<Ints>("alternative")
                            .Attr<Ints>("alternative_inputs"));
 
+XLA_FFI_DEFINE_HANDLER(kMujocoFromGpu, MujocoFromGpu,
+                       ffi::Ffi::Bind()
+                           .Ctx<ffi::PlatformStream<void*>>()
+                           .RemainingArgs()
+                           .RemainingRets()
+                           .Attr<int64_t>("key_hi")
+                           .Attr<int64_t>("key_lo")
+                           .Attr<Ints>("program")
+                           .Attr<Ints>("inputs")
+                           .Attr<Ints>("alternative")
+                           .Attr<Ints>("alternative_inputs"));
+
 extern "C" {
 
 MJNAX_EXPORT XLA_FFI_Error* MjnaxMujoco(XLA_FFI_CallFrame* call_frame) {
   return (*kMujoco)(call_frame);
+}
+
+MJNAX_EXPORT XLA_FFI_Error* MjnaxMujocoFromGpu(XLA_FFI_CallFrame* call_frame) {
+  return (*kMujocoFromGpu)(call_frame);
 }
 
 // Names of the fields in order, comma separated: the outputs, and what programs load.

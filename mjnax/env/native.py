@@ -1,15 +1,18 @@
-"""Batched, threaded C MuJoCo programs as a JAX FFI custom call on CPU.
+"""Batched, threaded C MuJoCo programs as a JAX FFI custom call.
 
 mjnax's ffi library, shipped by ``mjnax_engines`` once per MuJoCo release, runs a
 :class:`Program` on the worlds of a batch on a process-wide pool of native threads, each on
 its own reused ``mjData``, and writes into XLA's buffers. The library checks every program
-and model, so that a world's outputs depend on its inputs and program alone. ``version=None`` selects the library of the
-installed ``mujoco`` bindings; a version, that of a pinned engine. Loading the former turns
+and model, so that a world's outputs depend on its inputs and program alone.
+``version=None`` selects the library of the installed ``mujoco`` bindings; a version, that
+of a pinned engine. Loading the former turns
 off MuJoCo's per-stage profiler (``mjcb_time``, which fills ``MjData.timer``) for the whole
 process, since its clock reads cost more than the physics of small models; set
 ``MJNAX_TIMERS=1`` to keep it. Python owns the lifetime of a model's native context: a
 :class:`Context` is held by its owner and by every executable that calls it. The op lowers
-for the CPU only; a computation compiled for another platform raises, naming the fix.
+for the CPU and for NVIDIA GPUs. In a program compiled for a GPU the worlds still step on the
+CPU: the library copies the batch to the host and back around them, without Python, and
+compiling such a program warns once per process. Another platform raises, naming the fix.
 
 Public functions:
     available: Whether the library of a MuJoCo release can step now.
@@ -35,6 +38,7 @@ import os
 import pathlib
 import sys
 import threading
+import warnings
 import weakref
 from collections.abc import Iterator, Sequence
 from typing import Any
@@ -206,7 +210,8 @@ class _Native:
             )
         lib.mjnax_release.argtypes = [ctypes.c_int64, ctypes.c_int64]
         self.target = f"mjnax_mujoco_{lib.mjnax_version()}"
-        jax.ffi.register_ffi_target(self.target, jax.ffi.pycapsule(lib.MjnaxMujoco), platform="cpu")
+        for platform, handler in (("cpu", lib.MjnaxMujoco), ("CUDA", lib.MjnaxMujocoFromGpu)):
+            jax.ffi.register_ffi_target(self.target, jax.ffi.pycapsule(handler), platform=platform)
         self.lib = lib
 
     @staticmethod
@@ -625,21 +630,43 @@ def _lower(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
     return rule(ctx, *operands, key_hi=np.int64(key_hi), key_lo=np.int64(key_lo), **ints)
 
 
+@functools.cache
+def _warn_gpu(threads: int) -> None:
+    """Warn, once per process, that a program compiled for a GPU steps on the CPU."""
+    warnings.warn(
+        f"mjnax's Mujoco backend runs on the CPU, also in this program compiled for the GPU: "
+        f"its worlds step on {threads} CPU threads, copied from the GPU and back at every "
+        "step. Results are the same, and the CPU's cores set the speed. To simulate on the "
+        "GPU, use the MjxWarp or Mjx backend, for the tasks that run on them",
+        stacklevel=2,
+    )
+
+
+def _lower_gpu(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
+    """Lower for an NVIDIA GPU, to the FFI target's handler there, and say where it steps."""
+    lowered = _lower(ctx, *operands, **params)
+    context = _alive(params["key"])
+    if context is not None:
+        _warn_gpu(context._lib.mjnax_set_threads(0))
+    return lowered
+
+
 def _refuse(ctx: mlir.LoweringRuleContext, *operands: Any, **params: Any) -> Any:
-    """Refuse to lower for a platform other than the CPU.
+    """Refuse to lower for a platform other than the CPU and NVIDIA GPUs.
 
     Raises:
-        RuntimeError: Always, naming how to place the computation on the CPU.
+        RuntimeError: Always, naming how to place the steps on the CPU.
     """
     platforms = ", ".join(ctx.module_context.platforms)
     raise RuntimeError(
-        f"mjnax's Mujoco backend runs on the CPU only, but this computation is compiled "
-        f"for {platforms}. Trace and call it inside "
-        "`with jax.default_device(jax.devices('cpu')[0]):`, or commit every input to the "
-        "CPU with jax.device_put; a computation runs on the device of the committed inputs "
-        "it uses, else on the default device"
+        f"mjnax's Mujoco backend runs in programs compiled for the CPU or an NVIDIA GPU, but "
+        f"this one is compiled for {platforms}. Collect the steps in a program of their own on "
+        "the CPU, inside `with jax.default_device(jax.devices('cpu')[0]):` or with every input "
+        "put there by jax.device_put, and keep the training on the accelerator: put the "
+        "parameters on the CPU and the collected batch back"
     )
 
 
 mlir.register_lowering(_p, _refuse)
 mlir.register_lowering(_p, _lower, platform="cpu")
+mlir.register_lowering(_p, _lower_gpu, platform="cuda")

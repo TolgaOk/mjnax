@@ -10,6 +10,7 @@ import pickle
 import subprocess
 import sys
 import threading
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -200,8 +201,21 @@ def test_worlds_after_mujoco_errors_on_the_same_data_step_exactly():
 FREE = '<mujoco><worldbody><body><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
 
 
-@pytest.mark.parametrize("platform", ["cuda", "rocm", "tpu"])
-def test_lowering_off_the_cpu_names_the_fix(platform):
+def test_lowering_for_a_gpu_warns_once_that_worlds_step_on_the_cpu():
+    sim = physics.Mujoco(structs.MjModel.from_xml_string(FREE))
+    traced = jax.jit(sim.init).trace(jnp.zeros(7).at[3].set(1.0), jnp.zeros(6))
+    native._warn_gpu.cache_clear()
+    with pytest.warns(UserWarning, match=f"on the CPU.*on {native.threads()} CPU threads"):
+        text = traced.lower(lowering_platforms=("cuda",)).as_text()
+    assert "mjnax" in text and "callback" not in text
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        traced.lower(lowering_platforms=("cuda",))
+        traced.lower(lowering_platforms=("cpu",))
+
+
+@pytest.mark.parametrize("platform", ["rocm", "tpu"])
+def test_lowering_for_another_accelerator_names_the_fix(platform):
     sim = physics.Mujoco(structs.MjModel.from_xml_string(FREE))
     traced = jax.jit(sim.init).trace(jnp.zeros(7).at[3].set(1.0), jnp.zeros(6))
     assert "mjnax" in traced.lower(lowering_platforms=("cpu",)).as_text()
