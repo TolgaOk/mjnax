@@ -45,7 +45,7 @@ testpaths = ["tests"]
 addopts = "-m 'not download and not slow'"
 markers = [
     "download: downloads datasets; run with -m download",
-    "slow: compiles MJX for every dmc task; run with -m slow (benchmarks/colab_slow.sh)",
+    "slow: compiles MJX for every dmc task; run with -m slow",
 ]
 
 [tool.ty.src]
