@@ -74,7 +74,7 @@ def episode(keys):
 _, rewards = jax.jit(episode)(keys)
 ```
 
-On CPU, all worlds of a `vmap` step in one C++ call on a native thread pool; `MJNAX_NTHREAD` sets its size.
+On the CPU backend, all worlds of a `vmap` step in one C++ call on a native thread pool, even inside a training step compiled for an NVIDIA GPU; `MJNAX_NTHREAD` sets its size.
 
 ## Installation
 
