@@ -997,11 +997,13 @@ class Mujoco:
     in ``native``. It runs under ``jit`` and ``vmap`` but is not differentiable. A
     batch of worlds steps on a pool of native threads through a JAX FFI call, each
     world restarted on a reused data; results are those of stepping the worlds one at
-    a time. It runs only in computations compiled for the CPU; there is no fallback path.
-    On a machine whose default device is a GPU, trace and call it inside
-    ``with jax.default_device(jax.devices("cpu")[0]):``, or commit every input to the CPU
-    with ``jax.device_put``: a computation runs on the device of the committed inputs it
-    uses, else on the default device.
+    a time.
+
+    The worlds step on the CPU whatever the program is compiled for. In a program compiled
+    for an NVIDIA GPU, such as a training step, the library copies the batch to the host and
+    back around them, and compiling the program warns once per process; the physics is that
+    of the CPU bit for bit, and the CPU's cores set its speed. Other accelerators are
+    refused.
 
     With an ``engine``, the steps run on that pinned MuJoCo release, compiled from the
     original MJCF file, through the ffi library built for it, and the solver of
@@ -1037,7 +1039,7 @@ class Mujoco:
             history, plastic state, sleep, or IPC.
         RuntimeError: When tracing a step if the ffi library cannot run: it is not
             built, or a user callback or handler is set in MuJoCo. When lowering for a
-            platform other than the CPU.
+            platform other than the CPU and NVIDIA GPUs.
         jax.errors.JaxRuntimeError: When a call runs, on a MuJoCo error in any world, or
             if MuJoCo warns in any world, naming the warning and the world: MuJoCo then
             changed the physics to carry on, resetting a world whose state went bad,
