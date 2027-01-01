@@ -242,7 +242,10 @@ def ffi(include: pathlib.Path, platform: str, cxx: str) -> bytes:
         flags += ["-static-libstdc++", "-static-libgcc"]
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp, "libmjnax_ffi" + suffix(platform))
-        subprocess.run([cxx, *flags, str(HERE / FFI), "-o", str(out)], check=True)
+        # glibc before 2.34 keeps dlopen, which opens the CUDA driver, in a library of its own.
+        libraries = ["-ldl"] if platform.startswith("manylinux") else []
+        command = [cxx, *flags, str(HERE / FFI), "-o", str(out), *libraries]
+        subprocess.run(command, check=True)
         return out.read_bytes()
 
 
