@@ -1,1 +1,0 @@
-echo "labmaze; sys_platform == 'never'" > /tmp/ov.txt && uv venv -q -p 3.13 .bv && uv pip install -q -p .bv --no-sources --override /tmp/ov.txt -e ./engines ".[warp,mjweb]" "jax==0.12.1" "pytest==9.0.1" "pytest-xdist==3.9.0" "gymnasium[mujoco]==1.4.0" "playground==0.2.0" "dm-control==1.0.53"
